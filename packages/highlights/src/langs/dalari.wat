@@ -244,11 +244,11 @@
   ;; brace (the `{` is text) when the literal ends first. The search stops at
   ;; the end of the line: inline ($inline), the literal ends there too, and a
   ;; block's later lines cannot be read in a line-fed scan, so the `{` opens a
-  ;; span there. Past 4096 code points the `{` is text, as in tree-sitter.
+  ;; span there. There is no length limit. `\` skips the next character,
+  ;; unless that is a line break or a `"`.
   (func $dalariBrace (param $p i32) (param $inline i32) (result i32)
     (local $depth i32)
     (local $c i32)
-    (local $points i32)
     (local.set $depth (i32.const 1))
     (block $done
       (loop $l
@@ -257,15 +257,11 @@
         (br_if $done (byteset.get "\0a\0d" (local.get $c)))
         (if (i32.and (local.get $inline) (call $dalariTriple (local.get $p)))
           (then (return (i32.const 2))))
-        (if (i32.ne (i32.and (local.get $c) (i32.const 0xc0)) (i32.const 0x80))
-          (then
-            (local.set $points (i32.add (local.get $points) (i32.const 1)))
-            (if (i32.gt_u (local.get $points) (i32.const 4096))
-              (then (return (i32.const 2))))))
         (local.set $p (i32.add (local.get $p) (i32.const 1)))
         (if (i32.eq (local.get $c) (i32.const 92))
           (then
-            (if (i32.gt_u (call $dalariByte (local.get $p)) (i32.const 13))
+            (local.set $c (call $dalariByte (local.get $p)))
+            (if (i32.and (i32.lt_u (local.get $p) (global.get $end)) (i32.eqz (byteset.get "\0a\0d\22" (local.get $c))))
               (then (local.set $p (i32.add (local.get $p) (i32.const 1)))))
             (br $l)))
         (if (i32.eq (local.get $c) (i32.const "{"))
@@ -557,11 +553,19 @@
                     (then
                       (local.set $p
                         (call $dalariBrace (global.get $ptr) (i32.eq (local.get $literal) (i32.const 1))))
-                      ;; a brace its literal never closes is text
+                      ;; a brace its literal never closes is text, and so is the rest of
+                      ;; the literal (prose.rs, `inlines`)
                       (if (i32.eq (local.get $p) (i32.const 2))
                         (then
                           (local.set $hl (enum.get $Token.primary))
-                          (call $dalariProseText (i32.eq (local.get $literal) (i32.const 1)))
+                          (block $rest
+                            (loop $l
+                              (br_if $rest (i32.ge_u (global.get $ptr) (global.get $end)))
+                              (local.set $c (i32.load8_u (global.get $ptr)))
+                              (br_if $rest (byteset.get "\0a\0d" (local.get $c)))
+                              (br_if $rest (call $dalariTriple (global.get $ptr)))
+                              (global.set $ptr (i32.add (global.get $ptr) (i32.const 1)))
+                              (br $l)))
                           (br $emit)))
                       (local.set $frames (call $dalariPush (local.get $frames) (local.get $depth) (local.get $p)))
                       (local.set $depth (i32.add (local.get $depth) (i32.const 1)))
@@ -587,6 +591,13 @@
                   (if (i32.eq (local.get $c) (i32.const 92))
                     (then
                       (local.set $hl (enum.get $Token.string.escape))
+                      ;; one character after it, never a line break, nor the first quote of
+                      ;; the `"""` that closes an inline literal (lexer.rs, `inline_prose`)
+                      (if
+                        (i32.and
+                          (i32.eq (local.get $literal) (i32.const 1))
+                          (call $dalariTriple (i32.add (local.get $lhs) (i32.const 1))))
+                        (then (br $emit)))
                       (if (i32.gt_u (local.get $c2) (i32.const 13))
                         (then
                           (global.set $ptr

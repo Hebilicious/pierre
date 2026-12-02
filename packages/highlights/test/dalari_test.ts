@@ -542,16 +542,128 @@ test('dalari: a closing brace outside every span or hole is prose text', () => {
   assertLineFedParity('dalari', code);
 });
 
-test('dalari: past 4096 code points a brace and its closing brace are text', () => {
-  const long = 'a'.repeat(4400);
-  const code = `x = """{${long}} b"""\ny = 1\n`;
+test('dalari: a hole or a span of any length on one line keeps its markup', () => {
+  const hole = 'x + '.repeat(1100);
+  const words = 'long '.repeat(820);
+  const code = `page p {\n  en: """{${hole}x}"""\n  de: """{${words}}[voice]"""\n}\nclaim c { states: x }\n`;
+  const kinds = tokenKinds('dalari', code);
+  expect(kinds.slice(0, 8)).toEqual([
+    ['page', 'keyword'],
+    ['p', 'function.definition'],
+    ['{', 'punctuation.bracket'],
+    ['en', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['"""{', 'punctuation.special'],
+    ['x', 'variable'],
+    ['+', 'operator'],
+  ]);
+  expect(kinds.slice(-17)).toEqual([
+    ['x', 'variable'],
+    ['}"""', 'punctuation.special'],
+    ['de', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['"""{', 'punctuation.special'],
+    [words.trim(), 'primary'],
+    ['}', 'punctuation.special'],
+    ['[voice]', 'tag'],
+    ['"""', 'punctuation.special'],
+    ['}', 'punctuation.bracket'],
+    ['claim', 'keyword'],
+    ['c', 'function.definition'],
+    ['{', 'punctuation.bracket'],
+    ['states', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['x', 'variable'],
+    ['}', 'punctuation.bracket'],
+  ]);
+  assertLineFedParity('dalari', code);
+});
+
+test('dalari: a backslash at the end of a line is one escape, and the line ends the literal', () => {
+  for (const [code, open, kind] of [
+    ['a = "abc\\\nb = 2\n', '"abc', 'string'],
+    ['a = """x\\\nb = 2\n', '"""', 'punctuation.special'],
+  ]) {
+    const kinds = tokenKinds('dalari', code).filter(([, k]) => k !== 'primary');
+    expect(kinds).toEqual([
+      ['a', 'function.definition'],
+      ['=', 'operator'],
+      [open, kind],
+      ['\\', 'string.escape'],
+      ['b', 'function.definition'],
+      ['=', 'operator'],
+      ['2', 'number'],
+    ]);
+    assertLineFedParity('dalari', code);
+  }
+});
+
+test('dalari: after a brace its literal never closes, the rest of the literal is text', () => {
+  const code = 'x = """unmatched { then {x}[t] \\{"""\ny = 1\n';
   expect(tokenKinds('dalari', code)).toEqual([
     ['x', 'function.definition'],
     ['=', 'operator'],
     ['"""', 'punctuation.special'],
-    [`{${long}} b`, 'primary'],
+    ['unmatched { then {x}[t] \\{', 'primary'],
     ['"""', 'punctuation.special'],
     ['y', 'function.definition'],
+    ['=', 'operator'],
+    ['1', 'number'],
+  ]);
+  assertLineFedParity('dalari', code);
+});
+
+test('dalari: a backslash before the closing quotes of an inline literal escapes nothing', () => {
+  const code = 'x = """{x} slash\\"""\ny = 1\n';
+  expect(tokenKinds('dalari', code)).toEqual([
+    ['x', 'function.definition'],
+    ['=', 'operator'],
+    ['"""{', 'punctuation.special'],
+    ['x', 'variable'],
+    ['}', 'punctuation.special'],
+    ['slash', 'primary'],
+    ['\\', 'string.escape'],
+    ['"""', 'punctuation.special'],
+    ['y', 'function.definition'],
+    ['=', 'operator'],
+    ['1', 'number'],
+  ]);
+  assertLineFedParity('dalari', code);
+});
+
+test('dalari: a Unicode escape covers the range the checker reads, valid or not', () => {
+  const code = 'a = "\\u{1F600} \\u{D800} \\u{110000} \\u{} \\u{12 \\uZ"\n';
+  expect(tokenKinds('dalari', code)).toEqual([
+    ['a', 'function.definition'],
+    ['=', 'operator'],
+    ['"', 'string'],
+    ['\\u{1F600}', 'string.escape'],
+    ['\\u{D800}', 'string.escape'],
+    ['\\u{110000}', 'string.escape'],
+    ['\\u{}', 'string.escape'],
+    ['\\u{12', 'string.escape'],
+    ['\\u', 'string.escape'],
+    ['Z"', 'string'],
+  ]);
+});
+
+test('dalari: a malformed escape in prose takes a quote, but not the closing quotes', () => {
+  const code = 'a = """say \\"hello"""\nb = """x\\"""\nc = 1\n';
+  expect(tokenKinds('dalari', code)).toEqual([
+    ['a', 'function.definition'],
+    ['=', 'operator'],
+    ['"""', 'punctuation.special'],
+    ['say', 'primary'],
+    ['\\"', 'string.escape'],
+    ['hello', 'primary'],
+    ['"""', 'punctuation.special'],
+    ['b', 'function.definition'],
+    ['=', 'operator'],
+    ['"""', 'punctuation.special'],
+    ['x', 'primary'],
+    ['\\', 'string.escape'],
+    ['"""', 'punctuation.special'],
+    ['c', 'function.definition'],
     ['=', 'operator'],
     ['1', 'number'],
   ]);
