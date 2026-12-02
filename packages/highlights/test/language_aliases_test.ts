@@ -93,6 +93,7 @@ const additions = [
   ['coq', ['coq', 'rocq']],
   ['cypher', ['cypher', 'cql']],
   ['d', ['d']],
+  ['dalari', ['dalari', 'dal']],
   ['dax', ['dax']],
   ['fish', ['fish']],
   ['hack', ['hack', 'ara']],

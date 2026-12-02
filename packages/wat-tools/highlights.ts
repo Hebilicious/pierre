@@ -323,6 +323,7 @@ export function transformWat(
     '$hlCurlyImpl',
     '$hlCypher',
     '$hlD',
+    '$hlDalari',
     '$hlDart',
     '$hlDax',
     '$hlDiff',
