@@ -160,7 +160,8 @@ function compileSplitLexer(
 /** A lexer harness whose scan is cut at a byte offset chosen per call. */
 export type TestSplitHl = (
   input: string | Uint8Array,
-  splitBytes: number
+  splitBytes: number,
+  theme?: Theme
 ) => string;
 
 // A language ID that differs from the name of its lexer file and
@@ -222,11 +223,9 @@ export function loadSplitLang(name: Lang): TestSplitHl {
       : `$hl${lexer.replace(/(?:^|-)(\w)/g, (_, c: string) => c.toUpperCase())}`;
   const file = splitLexerFiles[lexer] ?? lexer;
   const { highlighter, setSplit } = compileSplitLexer(name, file, entry);
-  return (input, splitBytes) => {
+  return (input, splitBytes, theme = pierreDark) => {
     setSplit(splitBytes);
-    return dec.decode(
-      highlighter.codeToHtml(input, { lang: name, theme: pierreDark })
-    );
+    return dec.decode(highlighter.codeToHtml(input, { lang: name, theme }));
   };
 }
 

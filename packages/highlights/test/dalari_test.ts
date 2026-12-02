@@ -1,6 +1,14 @@
 import { expect, test } from 'bun:test';
 
-import { assertLineFedParity, tokenKinds } from './_util';
+import { samples } from './_samples';
+import {
+  assertLineFedParity,
+  distinctTheme,
+  kindOfColor,
+  loadSplitLang,
+  spansOf,
+  tokenKinds,
+} from './_util';
 
 test('dalari: items, declared IDs, fields, and members', () => {
   const code =
@@ -307,16 +315,14 @@ test('dalari: the received text of a passage is a raw string', () => {
 });
 
 test('dalari: an unclosed construct stops at its line or at the end of the input', () => {
-  // an inline literal ends with its line, so the next line is code again
+  // an inline literal ends with its line, so the next line is code again;
+  // a brace the literal never closes is text
   expect(tokenKinds('dalari', 'x = """open {hole ~\ny = "s\\u{1F600}')).toEqual(
     [
       ['x', 'function.definition'],
       ['=', 'operator'],
       ['"""', 'punctuation.special'],
-      ['open', 'primary'],
-      ['{', 'punctuation.special'],
-      ['hole', 'variable'],
-      ['~', 'punctuation.special'],
+      ['open {hole ~', 'primary'],
       ['y', 'function.definition'],
       ['=', 'operator'],
       ['"s', 'string'],
@@ -339,4 +345,215 @@ test('dalari: an unclosed construct stops at its line or at the end of the input
     ).toBe(code.replace(/\s/g, ''));
     assertLineFedParity('dalari', code);
   }
+});
+
+// The kind of every UTF-16 unit of the split harness's HTML, blanks apart.
+function unitKinds(html: string): (string | null)[] {
+  const kinds: (string | null)[] = [];
+  for (const span of spansOf(html)) {
+    for (const unit of span.text) {
+      for (let i = 0; i < unit.length; i++) {
+        kinds.push(/\s/.test(unit) ? 'blank' : kindOfColor(span.color));
+      }
+    }
+  }
+  return kinds;
+}
+
+test('dalari: a scan cut at any byte keeps every class', () => {
+  const split = loadSplitLang('dalari');
+  const encoder = new TextEncoder();
+  for (const code of [
+    'page p {\n  en: """\n    body {1 + 2} {x}[voice] "hello" λ😀\n    {first\n    second}[voice]\n    """\n}\n' +
+      'x = "hello" + 1000-245 as // note\n  requires\ny = """a {b ~ c}"""\n',
+    samples.dalari.code,
+  ]) {
+    const length = encoder.encode(code).length;
+    const whole = unitKinds(split(code, length, distinctTheme));
+    for (let cut = 0; cut <= length; cut++) {
+      expect({
+        cut,
+        kinds: unitKinds(split(code, cut, distinctTheme)),
+      }).toEqual({
+        cut,
+        kinds: whole,
+      });
+    }
+  }
+});
+
+test('dalari: a prose literal inside a hole closes back into its hole', () => {
+  const code =
+    'page p {\n  en: """\n    {{"""inner"""}}[voice]\n    A line.\n    """\n}\na = 1\n';
+  expect(tokenKinds('dalari', code)).toEqual([
+    ['page', 'keyword'],
+    ['p', 'function.definition'],
+    ['{', 'punctuation.bracket'],
+    ['en', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['"""', 'punctuation.special'],
+    ['{{"""', 'punctuation.special'],
+    ['inner', 'primary'],
+    ['"""}}', 'punctuation.special'],
+    ['[voice]', 'tag'],
+    ['A line.', 'primary'],
+    ['"""', 'punctuation.special'],
+    ['}', 'punctuation.bracket'],
+    ['a', 'function.definition'],
+    ['=', 'operator'],
+    ['1', 'number'],
+  ]);
+  assertLineFedParity('dalari', code);
+});
+
+test('dalari: four digits, a hyphen and three digits are a subtraction', () => {
+  expect(tokenKinds('dalari', 'a = 1000-245\nb = 1998-09')).toEqual([
+    ['a', 'function.definition'],
+    ['=', 'operator'],
+    ['1000', 'number'],
+    ['-', 'operator'],
+    ['245', 'number'],
+    ['b', 'function.definition'],
+    ['=', 'operator'],
+    ['1998-09', 'string.special'],
+  ]);
+});
+
+test('dalari: comments, spaces and line breaks keep a name in its context', () => {
+  const code =
+    'kind Bond {\n  a: Int\n  requires // note\n  : Int\n}\n' +
+    'a = 1 ± 2 as // note\n  requires\n' +
+    'b = (item) .requires\n';
+  expect(tokenKinds('dalari', code)).toEqual([
+    ['kind', 'keyword'],
+    ['Bond', 'type'],
+    ['{', 'punctuation.bracket'],
+    ['a', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['Int', 'type'],
+    ['requires', 'property'],
+    ['// note', 'comment'],
+    [':', 'punctuation.delimiter'],
+    ['Int', 'type'],
+    ['}', 'punctuation.bracket'],
+    ['a', 'function.definition'],
+    ['=', 'operator'],
+    ['1', 'number'],
+    ['±', 'constant.builtin'],
+    ['2', 'number'],
+    ['as', 'keyword'],
+    ['// note', 'comment'],
+    ['requires', 'property'],
+    ['b', 'function.definition'],
+    ['=', 'operator'],
+    ['(', 'punctuation.bracket'],
+    ['item', 'variable'],
+    [')', 'punctuation.bracket'],
+    ['.', 'punctuation.delimiter'],
+    ['requires', 'property'],
+  ]);
+  assertLineFedParity('dalari', code);
+});
+
+test('dalari: a span may open on one line of a block literal and close on the next', () => {
+  const code =
+    'page p {\n  en: """\n    {first\n    second}[voice]\n    """\n}\n';
+  expect(tokenKinds('dalari', code)).toEqual([
+    ['page', 'keyword'],
+    ['p', 'function.definition'],
+    ['{', 'punctuation.bracket'],
+    ['en', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['"""', 'punctuation.special'],
+    ['{', 'punctuation.special'],
+    ['first', 'primary'],
+    ['second', 'primary'],
+    ['}', 'punctuation.special'],
+    ['[voice]', 'tag'],
+    ['"""', 'punctuation.special'],
+    ['}', 'punctuation.bracket'],
+  ]);
+  assertLineFedParity('dalari', code);
+});
+
+test('dalari: a brace that its literal never closes is prose text', () => {
+  const code =
+    'page p {\n  en: """The age is {rites.vow.minAge years."""\n  de: """Das Alter."""\n}\n' +
+    'claim c.x { states: a.b }\n';
+  expect(tokenKinds('dalari', code)).toEqual([
+    ['page', 'keyword'],
+    ['p', 'function.definition'],
+    ['{', 'punctuation.bracket'],
+    ['en', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['"""', 'punctuation.special'],
+    ['The age is {rites.vow.minAge years.', 'primary'],
+    ['"""', 'punctuation.special'],
+    ['de', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['"""', 'punctuation.special'],
+    ['Das Alter.', 'primary'],
+    ['"""', 'punctuation.special'],
+    ['}', 'punctuation.bracket'],
+    ['claim', 'keyword'],
+    ['c.x', 'function.definition'],
+    ['{', 'punctuation.bracket'],
+    ['states', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['a.b', 'variable'],
+    ['}', 'punctuation.bracket'],
+  ]);
+  assertLineFedParity('dalari', code);
+});
+
+test('dalari: spans nested past the frame limit leave the outer frames right', () => {
+  for (const depth of [17, 40]) {
+    const code = `x = """${'{a '.repeat(depth)}${'}[voice]'.repeat(depth)}"""\n`;
+    const kinds = tokenKinds('dalari', code).flatMap(([text, kind]) =>
+      text
+        .split('[voice]')
+        .slice(1)
+        .map(() => kind)
+    );
+    // the tags of the outer spans, up to the 21 frames the lexer records, stay tags
+    const recorded = Math.min(depth, 21);
+    expect(kinds.slice(-recorded)).toEqual(Array(recorded).fill('tag'));
+    assertLineFedParity('dalari', code);
+  }
+});
+
+test('dalari: a closing brace outside every span or hole is prose text', () => {
+  const code = 'x = """a } b {c}[t] d}"""\ny = 1\n';
+  expect(tokenKinds('dalari', code)).toEqual([
+    ['x', 'function.definition'],
+    ['=', 'operator'],
+    ['"""', 'punctuation.special'],
+    ['a } b', 'primary'],
+    ['{', 'punctuation.special'],
+    ['c', 'primary'],
+    ['}', 'punctuation.special'],
+    ['[t]', 'tag'],
+    ['d}', 'primary'],
+    ['"""', 'punctuation.special'],
+    ['y', 'function.definition'],
+    ['=', 'operator'],
+    ['1', 'number'],
+  ]);
+  assertLineFedParity('dalari', code);
+});
+
+test('dalari: past 4096 code points a brace and its closing brace are text', () => {
+  const long = 'a'.repeat(4400);
+  const code = `x = """{${long}} b"""\ny = 1\n`;
+  expect(tokenKinds('dalari', code)).toEqual([
+    ['x', 'function.definition'],
+    ['=', 'operator'],
+    ['"""', 'punctuation.special'],
+    [`{${long}} b`, 'primary'],
+    ['"""', 'punctuation.special'],
+    ['y', 'function.definition'],
+    ['=', 'operator'],
+    ['1', 'number'],
+  ]);
+  assertLineFedParity('dalari', code);
 });
