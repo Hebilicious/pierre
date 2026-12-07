@@ -19,8 +19,8 @@
       "withdraw" "wordings")
     (group ;; 2: the next path is the ID the item declares
       "calendar" "claim" "context" "corpus" "edition" "fn" "measurement"
-      "migration" "norm" "override" "page" "priority" "prose" "quantity"
-      "query" "question" "rule" "text")
+      "migration" "norm" "override" "page" "priority" "quantity"
+      "query" "question" "rule" "term" "text")
     (group "scale")               ;; 3: declares a name, then a block of members
     (group "enum")                ;; 4: a type, then a block of members
     (group "unit")                ;; 5: the next word is a unit

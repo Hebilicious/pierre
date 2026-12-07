@@ -669,3 +669,34 @@ test('dalari: a malformed escape in prose takes a quote, but not the closing quo
   ]);
   assertLineFedParity('dalari', code);
 });
+
+test('dalari: term declarations, heading tags, and retired prose keyword', () => {
+  const code =
+    'term lexicon.dawn { en: "Dawn" }\n' +
+    'prose = 1\n' +
+    'page p.intro { body: """{Opening}[h2]""" }\n';
+  expect(tokenKinds('dalari', code)).toEqual([
+    ['term', 'keyword'],
+    ['lexicon.dawn', 'function.definition'],
+    ['{', 'punctuation.bracket'],
+    ['en', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['"Dawn"', 'string'],
+    ['}', 'punctuation.bracket'],
+    ['prose', 'function.definition'],
+    ['=', 'operator'],
+    ['1', 'number'],
+    ['page', 'keyword'],
+    ['p.intro', 'function.definition'],
+    ['{', 'punctuation.bracket'],
+    ['body', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['"""{', 'punctuation.special'],
+    ['Opening', 'primary'],
+    ['}', 'punctuation.special'],
+    ['[h2]', 'tag'],
+    ['"""', 'punctuation.special'],
+    ['}', 'punctuation.bracket'],
+  ]);
+  assertLineFedParity('dalari', code);
+});
