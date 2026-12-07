@@ -174,6 +174,7 @@
   (import "./langs/templ.wat")
   (import "./langs/vb.wat")
   (import "./langs/wikitext.wat")
+  (import "./langs/dalari.wat")
 
   ;; Plain text and its aliases stay at ID 0; sort the remaining canonical names.
   (language-table
@@ -219,6 +220,7 @@
     (language "cue" $hlCue)
     (language "cypher" $hlCypher "cql")
     (language "d" $hlD)
+    (language "dalari" $hlDalari "dal")
     (language "dart" $hlDart)
     (language "dax" $hlDax)
     (language "diff" $hlDiff "git-commit" "git-rebase" "patch")
