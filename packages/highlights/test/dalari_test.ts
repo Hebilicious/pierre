@@ -700,3 +700,111 @@ test('dalari: term declarations, heading tags, and retired prose keyword', () =>
   ]);
   assertLineFedParity('dalari', code);
 });
+
+test('dalari: diff hunk with closing triple quotes keeps following test block in code mode', () => {
+  const hunk =
+    '    {law.crime.sovereigntyOfBonds}\n' +
+    '    """\n' +
+    '}\n' +
+    '\n' +
+    'test "law.pages.bonds renders" {\n' +
+    '  asOf: 2027-01-03\n' +
+    '  expect contains(render(law.pages.bonds), "## Bond I")\n' +
+    '}\n';
+  expect(tokenKinds('dalari', hunk)).toEqual([
+    ['{', 'punctuation.bracket'],
+    ['law.crime.sovereigntyOfBonds', 'variable'],
+    ['}', 'punctuation.bracket'],
+    ['"""', 'punctuation.special'],
+    ['}', 'punctuation.bracket'],
+    ['test', 'keyword'],
+    ['"law.pages.bonds renders"', 'string'],
+    ['{', 'punctuation.bracket'],
+    ['asOf', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['2027-01-03', 'string.special'],
+    ['expect', 'keyword'],
+    ['contains', 'variable'],
+    ['(', 'punctuation.bracket'],
+    ['render', 'variable'],
+    ['(', 'punctuation.bracket'],
+    ['law.pages.bonds', 'variable'],
+    [')', 'punctuation.bracket'],
+    [',', 'punctuation.delimiter'],
+    ['"## Bond I"', 'string'],
+    [')', 'punctuation.bracket'],
+    ['}', 'punctuation.bracket'],
+  ]);
+  assertLineFedParity('dalari', hunk);
+});
+
+test('dalari: narrative declarations, Typst headings/lists, {for} loops, and {table} holes', () => {
+  const code =
+    'narrative canon.intro = """Connective prose."""\n' +
+    'page canon.guide {\n' +
+    '  en: """\n' +
+    '    = Title\n' +
+    '\n' +
+    '    {for b in Bond where b.number >= 1 by b.number :\n' +
+    '      == Bond {b.roman}\n' +
+    '      - Protected: {b.trust}\n' +
+    '    }\n' +
+    '\n' +
+    '    {table p in Precept by p.number : "#" => p.number}\n' +
+    '    """\n' +
+    '}\n';
+  expect(tokenKinds('dalari', code)).toEqual([
+    ['narrative', 'keyword'],
+    ['canon.intro', 'function.definition'],
+    ['=', 'operator'],
+    ['"""', 'punctuation.special'],
+    ['Connective prose.', 'primary'],
+    ['"""', 'punctuation.special'],
+    ['page', 'keyword'],
+    ['canon.guide', 'function.definition'],
+    ['{', 'punctuation.bracket'],
+    ['en', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['"""', 'punctuation.special'],
+    ['=', 'punctuation.special'],
+    ['Title', 'primary'],
+    ['{', 'punctuation.special'],
+    ['for', 'keyword'],
+    ['b', 'variable.parameter'],
+    ['in', 'keyword'],
+    ['Bond', 'type'],
+    ['where', 'keyword'],
+    ['b.number', 'variable'],
+    ['>=', 'operator'],
+    ['1', 'number'],
+    ['by', 'keyword'],
+    ['b.number', 'variable'],
+    [':', 'punctuation.special'],
+    ['==', 'punctuation.special'],
+    ['Bond', 'primary'],
+    ['{', 'punctuation.special'],
+    ['b.roman', 'variable'],
+    ['}', 'punctuation.special'],
+    ['-', 'punctuation.special'],
+    ['Protected:', 'primary'],
+    ['{', 'punctuation.special'],
+    ['b.trust', 'variable'],
+    ['}', 'punctuation.special'],
+    ['}', 'punctuation.special'],
+    ['{', 'punctuation.special'],
+    ['table', 'keyword'],
+    ['p', 'variable.parameter'],
+    ['in', 'keyword'],
+    ['Precept', 'type'],
+    ['by', 'keyword'],
+    ['p.number', 'variable'],
+    [':', 'punctuation.delimiter'],
+    ['"#"', 'string'],
+    ['=>', 'operator'],
+    ['p.number', 'variable'],
+    ['}', 'punctuation.special'],
+    ['"""', 'punctuation.special'],
+    ['}', 'punctuation.bracket'],
+  ]);
+  assertLineFedParity('dalari', code);
+});

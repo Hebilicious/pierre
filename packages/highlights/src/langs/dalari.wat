@@ -19,7 +19,7 @@
       "withdraw" "wordings")
     (group ;; 2: the next path is the ID the item declares
       "calendar" "claim" "context" "corpus" "edition" "fn" "measurement"
-      "migration" "norm" "override" "page" "priority" "quantity"
+      "migration" "narrative" "norm" "override" "page" "priority" "quantity"
       "query" "question" "rule" "term" "text")
     (group "scale")               ;; 3: declares a name, then a block of members
     (group "enum")                ;; 4: a type, then a block of members
@@ -34,7 +34,9 @@
     (group "project")             ;; 13: a keyword at the start of an item
     (group "source")              ;; 14: a keyword at the start of an item
     (group "view")                ;; 15: declares a name; begins a member
-    (group "expect"))             ;; 16: a keyword; begins a member
+    (group "expect")              ;; 16: a keyword; begins a member
+    (group "table")               ;; 17: binds in a prose hole `{table ...}`
+    (group "by"))                 ;; 18: sort keyword in a prose hole `{table/for ... by ...}`
 
   ;; Frames and blocks are stacks of 3-bit kinds in an i64: 21 levels. A
   ;; deeper level is counted but not recorded.
@@ -249,6 +251,14 @@
   (func $dalariBrace (param $p i32) (param $inline i32) (result i32)
     (local $depth i32)
     (local $c i32)
+    ;; `{for var in Kind ... : body}` opens a for-loop header (frame kind 6) in code mode
+    ;; until its top-level `:` switches the frame to prose body (kind 0).
+    (local.set $c (call $dalariByte (i32.add (local.get $p) (i32.const 3))))
+    (if
+      (i32.and
+        (call $dalariIs (local.get $p) (i32.add (local.get $p) (i32.const 3)) (i32.const "for") (i32.const 3))
+        (byteset.get " \09" (local.get $c)))
+      (then (return (i32.const 6))))
     (local.set $depth (i32.const 1))
     (block $done
       (loop $l
@@ -373,7 +383,7 @@
       (loop $l
         (br_if $done (i32.eqz (local.get $depth)))
         (local.set $kind (call $dalariTop (local.get $frames) (local.get $depth)))
-        (br_if $done (i32.ge_u (local.get $kind) (i32.const 4)))
+        (br_if $done (i32.or (i32.eq (local.get $kind) (i32.const 4)) (i32.eq (local.get $kind) (i32.const 5))))
         (local.set $depth (i32.sub (local.get $depth) (i32.const 1)))
         (br $l)))
     (local.get $depth))
@@ -546,7 +556,10 @@
                   (br $emit)))
 
               ;; prose: its text, escapes, and the braces of spans and holes
-              (if (i32.or (i32.le_s (local.get $top) (i32.const 0)) (i32.ge_u (local.get $top) (i32.const 4)))
+              (if
+                (i32.or
+                  (i32.le_s (local.get $top) (i32.const 0))
+                  (i32.or (i32.eq (local.get $top) (i32.const 4)) (i32.eq (local.get $top) (i32.const 5))))
                 (then
                   (local.set $hl (enum.get $Token.punctuation.special))
                   (if (i32.eq (local.get $c) (i32.const "{"))
@@ -603,6 +616,29 @@
                           (global.set $ptr
                             (call $utf8SpanEnd (i32.add (local.get $lhs) (i32.const 2)) (global.get $end)))))
                       (br $emit)))
+                  ;; Typst-style `= `..`====== ` heading and `- ` list markers at line start in block prose
+                  (if (i32.and (i32.eq (local.get $literal) (i32.const 2)) (local.get $start))
+                    (then
+                      (if (i32.and (i32.eq (local.get $c) (i32.const "-")) (i32.eq (local.get $c2) (i32.const 32)))
+                        (then
+                          (local.set $hl (enum.get $Token.punctuation.special))
+                          (br $emit)))
+                      (if (i32.eq (local.get $c) (i32.const "="))
+                        (then
+                          (local.set $p (global.get $ptr))
+                          (block $eqs
+                            (loop $e
+                              (br_if $eqs (i32.ne (call $dalariByte (local.get $p)) (i32.const "=")))
+                              (local.set $p (i32.add (local.get $p) (i32.const 1)))
+                              (br $e)))
+                          (if
+                            (i32.and
+                              (i32.le_u (i32.sub (local.get $p) (local.get $lhs)) (i32.const 6))
+                              (i32.eq (call $dalariByte (local.get $p)) (i32.const 32)))
+                            (then
+                              (local.set $hl (enum.get $Token.punctuation.special))
+                              (global.set $ptr (local.get $p))
+                              (br $emit)))))))
                   (local.set $hl (enum.get $Token.primary))
                   (call $dalariProseText (i32.eq (local.get $literal) (i32.const 1)))
                   (br $emit)))
@@ -700,6 +736,11 @@
                           (global.set $ptr (i32.add (global.get $ptr) (i32.const 1)))
                           (br $l)))
                       (br $emit)))
+                  ;; A standalone `"""` on its own line in code mode cannot open a block literal
+                  ;; (block literals follow an expression opener on the same line); it is a stray
+                  ;; closing `"""` from a diff hunk that started mid-prose. Stay in code mode.
+                  (if (i32.and (i32.eqz (local.get $mode)) (i32.and (local.get $start) (local.get $p)))
+                    (then (br $emit)))
                   ;; a prose literal
                   (local.set $mode (select (i32.const 2) (i32.const 1) (local.get $p)))
                   (br $emit)))
@@ -897,7 +938,10 @@
                 (then
                   (local.set $hl (enum.get $Token.enum))
                   (br $emit)))
-              (if (i32.and (i32.ne (local.get $group) (i32.const 0)) (i32.ne (local.get $wasExpect) (i32.const 1)))
+              (if
+                (i32.and
+                  (i32.and (i32.ne (local.get $group) (i32.const 0)) (i32.ne (local.get $wasExpect) (i32.const 1)))
+                  (i32.or (i32.lt_u (local.get $group) (i32.const 17)) (i32.ne (local.get $mode) (i32.const 0))))
                 (then
                   (local.set $ends (i32.const 0))
                   (local.set $hl (enum.get $Token.keyword))
@@ -918,7 +962,7 @@
                                               (br_table
                                                 $word $word $declares $scale $enum $unit $binds $for
                                                 $as $field $passage $boolean $unknown $project $source
-                                                $declares $word
+                                                $declares $word $binds $word
                                                 $word
                                                 (local.get $group)))
                                             ;; $declares
@@ -938,8 +982,13 @@
                                     (local.set $expect (i32.const 3))
                                     (local.set $binding (i32.const 1))
                                     (br $emit))
-                                  ;; $for: `[for x in …: …]` binds; `requires(…) for validity` names a member
-                                  (if (i32.eq (local.get $wasPrev) (i32.const 1))
+                                  ;; $for: `[for x in …: …]` and `{for x in …: …}` bind; `requires(…) for validity` names a member
+                                  (if
+                                    (i32.or
+                                      (i32.eq (local.get $wasPrev) (i32.const 1))
+                                      (i32.and
+                                        (i32.ne (local.get $mode) (i32.const 0))
+                                        (i32.eq (call $dalariTop (local.get $frames) (local.get $depth)) (i32.const 6))))
                                     (then
                                       (local.set $expect (i32.const 3))
                                       (local.set $binding (i32.const 1)))
@@ -1110,7 +1159,16 @@
               (if (i32.eq (local.get $c) (i32.const ","))
                 (then (local.set $prev (i32.const 4))))
               (if (i32.eq (local.get $c) (i32.const ":"))
-                (then (local.set $binding (i32.const 0))))
+                (then
+                  (local.set $binding (i32.const 0))
+                  (if
+                    (i32.and
+                      (i32.ne (local.get $mode) (i32.const 0))
+                      (i32.eq (call $dalariTop (local.get $frames) (local.get $depth)) (i32.const 6)))
+                    (then
+                      (local.set $hl (enum.get $Token.punctuation.special))
+                      (local.set $frames (call $dalariCut (local.get $frames) (i32.sub (local.get $depth) (i32.const 1))))
+                      (local.set $frames (call $dalariPush (local.get $frames) (i32.sub (local.get $depth) (i32.const 1)) (i32.const 0)))))))
               (br $emit)))
 
           (if (byteset.get "=!<>+-*/&|" (local.get $c))
