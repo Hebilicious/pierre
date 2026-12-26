@@ -47,7 +47,7 @@ minimumReleaseAgeExclude:
 
 catalog:
   '@icons-pack/react-simple-icons': '13.8.0'
-  '@moonrepo/cli': '2.3.3'
+  '@moonrepo/cli': '2.6.10'
   '@octokit/app': '16.1.1'
   '@octokit/auth-app': '8.1.1'
   '@octokit/openapi-types': '26.0.0'
