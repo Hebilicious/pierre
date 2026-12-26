@@ -4,9 +4,9 @@ Releases are driven by `packages/trees/scripts/publish.ts`. The script builds
 trees, packs a source tarball, rewrites the package metadata, repacks a final
 tarball, verifies that tarball, and uploads it to npm.
 
-Path-store is **not** published. Its code is inlined into `@pierre/trees`'
-`dist/` at build time via tsdown's `noExternal` configuration, so consumers only
-ever install `@pierre/trees`.
+Both path stores are bundled. Their code is inlined into `@pierre/trees`'
+`dist/` at build time via tsdown's `deps.alwaysBundle` configuration, so
+consumers only ever install `@pierre/trees`.
 
 ## 0. Bump the version
 
@@ -28,7 +28,20 @@ Releases must come from merged commits on `main`.
 
 Run `moon run root:format root:lint trees:typecheck trees:test` before merging.
 
-## 1. Confirm auth
+When Trees is affected, CI runs the Chromium suite and WebKit and Firefox checks
+for search, rename, scrolling, mutations, styles, streaming and engine fallback.
+To repeat the checks locally before releasing, run the following from
+`packages/trees`.
+
+```bash
+pnpm exec playwright install chromium webkit firefox
+TREES_CROSS_BROWSER=1 moon run trees:test-e2e
+```
+
+## 1. Confirm auth for uploads
+
+A local dry run does not require npm login. Before uploading, verify the
+configured registry and the account that will publish the release.
 
 ```bash
 pnpm whoami            # must print an npm username with @pierre publish access
@@ -57,18 +70,20 @@ The script will:
 
 1. Verify the working tree is clean (override with `--dirty` only if you know
    what you're doing).
-2. `moonx trees:build` (runs the V3 `assert-no-path-store` gate automatically).
-3. `pnpm pack --pack-destination` to a tempdir, untar, strip
-   `@pierre/path-store` from the unpacked `package.json`, and remove
-   release-only lifecycle scripts.
+2. `moonx trees:build` (checks private imports, icon selection, Wasm isolation
+   and custom element registration).
+3. `pnpm pack --pack-destination` to a tempdir, untar, strip both internal
+   path-store dependencies from the unpacked `package.json`, and remove
+   development dependencies and release-only lifecycle scripts.
 4. Repack that rewritten package into a final tarball.
-5. Verify the final tarball has no `@pierre/path-store` references and no
+5. Verify the final tarball has no internal path-store references and no
    `*.tsbuildinfo` files.
 6. Run `pnpm publish --dry-run` against the final tarball, print the
    `package.json` diff and final tarball listing, then stop without uploading.
 
-Inspect the diff. It should delete the `@pierre/path-store` dependency and the
-release-only scripts that are meaningless inside the packed artifact.
+Inspect the diff. It should remove both private stores, the development
+dependencies and the release-only scripts. Runtime dependencies and optional
+React peers remain.
 
 ## 3. Consumer smoke tests
 
@@ -81,12 +96,19 @@ not mask packaging bugs. Install the final tarball printed by `--dry-run`.
 In each:
 
 1. Install the final `pierre-trees-<version>.tgz` with `pnpm add`.
-2. Confirm `@pierre/path-store` is absent from the installed dependencies.
+2. Confirm both `@pierre/path-store` and `@pierre/path-store-wat` are absent
+   from the installed dependencies.
 3. Typecheck the consumer against its own `tsconfig`.
 4. Run a production build.
 5. Render a simple tree in a real browser.
-6. Exercise each subpath: `@pierre/trees`, `@pierre/trees/react`,
-   `@pierre/trees/ssr`, `@pierre/trees/web-components`.
+6. Exercise all seven entry points. Prepare paths in a worker or server using
+   `@pierre/trees/input`. Hydrate a preview with `@pierre/trees/ssr` and
+   `@pierre/trees/react`, and mount a vanilla tree using `@pierre/trees` and
+   `@pierre/trees/web-components`. Stream more paths, dispose of an active
+   loader and refresh a folder with `replaceChildren()`. Check selection of
+   `@pierre/trees/wasm` and JavaScript fallback with Wasm blocked. Verify a
+   compact load using `@pierre/trees/worker` on an isolated page and without a
+   worker on a regular page.
 
 **Release-age note.** pnpm enforces the workspace `minimumReleaseAge` from
 `pnpm-workspace.yaml`. Exact pre-existing packages needed during migration may
@@ -111,6 +133,10 @@ Verify on npm:
 pnpm view @pierre/trees@<version> version
 pnpm view @pierre/trees dist-tags --json
 ```
+
+A registry mirror with a release cooldown may still report the previous version
+as `latest`. Check the registry used for the upload before retrying a publish or
+changing a dist-tag.
 
 ## 5. Prereleases and existing uploads
 
@@ -158,12 +184,12 @@ prerelease number while on a beta track.
 - [ ] release PR merged into `main`
 - [ ] `pnpm whoami` confirms publish access to `@pierre`
 - [ ] `CI= moonx trees:publish --ignore-ci-checks -- --dry-run --tag=latest`
-      reviewed (`@pierre/path-store` and release-only scripts should disappear
-      from `package.json`)
-- [ ] React 18.3.1 consumer smoke test passed (all four subpaths, no
-      `@pierre/path-store` in `node_modules`)
-- [ ] React 19 consumer smoke test passed (all four subpaths, no
-      `@pierre/path-store` in `node_modules`)
+      reviewed (both internal path-store dependencies and release-only scripts
+      should disappear from `package.json`)
+- [ ] React 18.3.1 consumer smoke test passed (all seven entry points, neither
+      internal path-store package in `node_modules`)
+- [ ] React 19 consumer smoke test passed (all seven entry points, neither
+      internal path-store package in `node_modules`)
 - [ ] stable version published with `--tag=latest --release-branch=main`
 - [ ] npm version and `latest` dist-tag verified
 - [ ] git tag pushed (`@pierre/trees@<version>`)

@@ -6,6 +6,7 @@ export type {
 } from './publicTypes';
 export type {
   FileTreeBuiltInIconSet,
+  FileTreeFolderIcon,
   FileTreeIconConfig,
   FileTreeIcons,
   RemappedIcon,
@@ -18,9 +19,13 @@ export type {
 } from './utils/themeToTreeStyles';
 export { themeToTreeStyles } from './utils/themeToTreeStyles';
 export { DEFAULT_FILE_TREE_LABELS } from './utils/fileTreeLabels';
-export type { FileTreePreparedInput } from './preparedInput';
+export type { FileTreeEngine } from './engine';
+export type { FileTreePathBytes, FileTreePreparedInput } from './preparedInput';
 export {
+  compareFileTreeEntries,
+  encodePresortedFileTreePaths,
   prepareFileTreeInput,
+  preparePresortedFileTreeBytes,
   preparePresortedFileTreeInput,
 } from './preparedInput';
 export { FILE_TREE_DEFAULT_ITEM_HEIGHT } from './model/virtualization';
@@ -49,7 +54,20 @@ export type {
   FileTreeDragAndDropConfig,
   FileTreeDropContext,
   FileTreeDropResult,
+  FileTreeChildLoad,
+  FileTreeChildLoader,
+  FileTreeChildPageResult,
+  FileTreeLoadConnection,
+  FileTreePathStream,
+  FileTreePathSource,
+  FileTreePathStreamOptions,
+  FileTreePathStreamResult,
+  FileTreeChildPage,
+  FileTreeCompactOptions,
+  FileTreeCompactSource,
+  FileTreeDirectoryLoadState,
   FileTreeDropTarget,
+  FileTreeExpandedChangeListener,
   FileTreeFileHandle,
   FileTreeGitStatusPatch,
   FileTreeHeaderCompositionOptions,
@@ -78,6 +96,7 @@ export type {
   FileTreeResetEvent,
   FileTreeResetOptions,
   FileTreeResetPreparedOptions,
+  FileTreeRowAttributes,
   FileTreeRowDecoration,
   FileTreeRowDecorationContext,
   FileTreeRowDecorationRenderer,

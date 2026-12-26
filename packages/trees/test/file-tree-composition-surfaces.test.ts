@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { JSDOM } from 'jsdom';
 
+import type { FileTreeContextMenuItem } from '../src/model/publicTypes';
 import { serializeFileTreeSsrPayload } from '../src/ssr';
 import { flushDom, installDom } from './helpers/dom';
 
@@ -77,6 +78,7 @@ describe('file-tree composition surfaces', () => {
     const { preloadFileTree } = await import('../src/render/FileTree');
 
     const payload = preloadFileTree({
+      composition: { contextMenu: { enabled: false, onClose() {} } },
       flattenEmptyDirectories: true,
       initialExpansion: 'open',
       paths: ['README.md', 'src/index.ts'],
@@ -88,6 +90,53 @@ describe('file-tree composition surfaces', () => {
     );
     expect(payload.shadowHtml).not.toContain('slot name="context-menu"');
     expect(payload.shadowHtml).not.toContain('data-type="context-menu-anchor"');
+  });
+
+  test('explicitly disabling an open menu closes it and restores native right-click', async () => {
+    const { cleanup, dom } = installDom();
+    const { FileTree } = await import('../src/render/FileTree');
+    const events: string[] = [];
+    const menu = {
+      onOpen: () => events.push('open'),
+      onClose: () => events.push('close'),
+      render: () => document.createElement('button'),
+    };
+    const tree = new FileTree({
+      paths: ['file'],
+      composition: { contextMenu: menu },
+    });
+    try {
+      tree.render({ containerWrapper: document.createElement('div') });
+      await flushDom();
+      const host = tree.getFileTreeContainer()!;
+      const click = () =>
+        getItemButton(host.shadowRoot, dom, 'file').dispatchEvent(
+          new dom.window.MouseEvent('contextmenu', {
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      expect(click()).toBe(false);
+      await flushDom();
+      tree.setComposition({ contextMenu: { ...menu, enabled: false } });
+      await flushDom();
+      expect(
+        getItemButton(host.shadowRoot, dom, 'file').hasAttribute(
+          'aria-haspopup'
+        )
+      ).toBe(false);
+      expect(host.querySelector('[slot="context-menu"]')).toBeNull();
+      expect(click()).toBe(true);
+      expect(events).toEqual(['open', 'close']);
+      tree.setComposition({ contextMenu: menu });
+      await flushDom();
+      expect(click()).toBe(false);
+      await flushDom();
+      expect(events).toEqual(['open', 'close', 'open']);
+    } finally {
+      tree.cleanUp();
+      cleanup();
+    }
   });
 
   test('attaches and removes header slot content on the host', async () => {
@@ -1156,6 +1205,83 @@ describe('file-tree composition surfaces', () => {
     }
   });
 
+  test('all menu triggers use the plain row name, not its spoken decorations', async () => {
+    const { cleanup, dom } = installDom();
+    try {
+      const { FileTree } = await import('../src/render/FileTree');
+      const mount = dom.window.document.createElement('div');
+      dom.window.document.body.appendChild(mount);
+      const opened: FileTreeContextMenuItem[] = [];
+      const filePath = 'src/lib/one, two.ts';
+      const tree = new FileTree({
+        paths: [filePath],
+        flattenEmptyDirectories: true,
+        initialExpansion: 'open',
+        gitStatus: [
+          { path: 'src/', status: 'ignored' },
+          { path: filePath, status: 'modified' },
+        ],
+        renderRowDecoration: () => ({ text: '1', title: 'Needs review' }),
+        composition: {
+          contextMenu: {
+            enabled: true,
+            triggerMode: 'both',
+            onOpen: (item, context) => {
+              opened.push(item);
+              context.close();
+            },
+          },
+        },
+      });
+      tree.render({ containerWrapper: mount });
+      await flushDom();
+      const root = tree.getFileTreeContainer()?.shadowRoot;
+      for (const [kind, path, name, status] of [
+        ['file', filePath, 'one, two.ts', 'Git status: modified'],
+        [
+          'directory',
+          'src/lib/',
+          'src/lib',
+          'Git status: ignored, Contains git status items',
+        ],
+      ] as const) {
+        const row = getItemButton(root, dom, path);
+        row.focus();
+        await flushDom();
+        expect(row.getAttribute('aria-label')).toBe(
+          `${name}, Needs review, ${status}`
+        );
+
+        row.dispatchEvent(
+          new dom.window.MouseEvent('contextmenu', { bubbles: true })
+        );
+        await flushDom();
+        row.dispatchEvent(
+          new dom.window.KeyboardEvent('keydown', {
+            key: 'F10',
+            shiftKey: true,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+        await flushDom();
+        const trigger = root?.querySelector(
+          '[data-type="context-menu-trigger"]'
+        );
+        if (!(trigger instanceof dom.window.HTMLButtonElement)) {
+          throw new Error('missing context-menu trigger');
+        }
+        trigger.click();
+        await flushDom();
+        const expected = { kind, path, name };
+        expect(opened.splice(0)).toEqual([expected, expected, expected]);
+      }
+      tree.cleanUp();
+    } finally {
+      cleanup();
+    }
+  });
+
   test('focused click reveals the default when-needed context-menu button without hover', async () => {
     const { cleanup, dom } = installDom();
     try {
@@ -1526,7 +1652,7 @@ describe('file-tree composition surfaces', () => {
     const controller = new FileTreeController({
       flattenEmptyDirectories: false,
       initialExpansion: 'open',
-      paths: ['alpha.ts', 'charlie.ts'],
+      paths: ['aardvark.ts', 'alpha.ts', 'charlie.ts'],
     });
 
     expect(controller.resolveNearestVisiblePath('bravo.ts')).toBe('alpha.ts');

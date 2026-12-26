@@ -11,6 +11,17 @@ export function normalizeInputPath(
   inputPath: string
 ): NormalizedInputPath | null {
   const isDirectory = inputPath.endsWith('/');
+  if (
+    inputPath !== '' &&
+    !inputPath.startsWith('/') &&
+    !inputPath.includes('//')
+  ) {
+    return {
+      isDirectory,
+      path: isDirectory ? inputPath.slice(0, -1) : inputPath,
+    };
+  }
+
   let normalizedPath = '';
   let segmentStart = -1;
 
@@ -44,30 +55,4 @@ export function normalizeInputPath(
     isDirectory,
     path: normalizedPath,
   };
-}
-
-export function forEachFolderInNormalizedPath(
-  path: string,
-  isDirectory: boolean,
-  visit: (folderPath: string) => void
-): void {
-  const lastSlashIndex = path.lastIndexOf('/');
-  if (lastSlashIndex === -1) {
-    if (isDirectory) {
-      visit(path);
-    }
-    return;
-  }
-
-  const limit = isDirectory ? path.length : lastSlashIndex;
-  let slashIndex = path.indexOf('/');
-
-  while (slashIndex !== -1 && slashIndex <= limit) {
-    visit(path.slice(0, slashIndex));
-    slashIndex = path.indexOf('/', slashIndex + 1);
-  }
-
-  if (isDirectory) {
-    visit(path);
-  }
 }

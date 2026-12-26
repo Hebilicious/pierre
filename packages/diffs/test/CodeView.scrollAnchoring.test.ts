@@ -50,6 +50,8 @@ function createClampingRoot(): HTMLDivElement {
       typeof options === 'number' ? (y ?? 0) : (options?.top ?? root.scrollTop);
     root.scrollTop = Math.min(Math.max(top, 0), getRootMaxScrollTop(root));
   };
+  Object.defineProperty(root, 'clientHeight', { value: ROOT_HEIGHT });
+
   Object.defineProperty(root, 'getBoundingClientRect', {
     value: () => ({
       bottom: ROOT_HEIGHT,
@@ -115,6 +117,33 @@ function makeReplacementDiffItem(
 }
 
 describe('CodeView scroll anchoring', () => {
+  test('repeats a jump when the root moved without a scroll event', async () => {
+    const { cleanup } = installDom();
+    const viewer = new CodeView();
+    const root = createClampingRoot();
+    try {
+      viewer.setup(root);
+      await renderItems(viewer, [makeFileItem('file', 200)]);
+      const target = {
+        type: 'position',
+        position: 1200,
+        behavior: 'instant',
+      } as const;
+      viewer.scrollTo(target);
+      viewer.render(true);
+      expect(root.scrollTop).toBe(1200);
+
+      root.scrollTop = 800;
+      viewer.scrollTo(target);
+      viewer.render(true);
+      expect(root.scrollTop).toBe(1200);
+    } finally {
+      viewer.cleanUp();
+      await wait(0);
+      cleanup();
+    }
+  });
+
   test('keeps an item anchor fixed when split to unified grows past the old scroll range', async () => {
     const { cleanup } = installDom();
     const viewer = new CodeView({ diffStyle: 'split' });
@@ -340,7 +369,7 @@ describe('CodeView scroll anchoring', () => {
     }
   });
 
-  test('keeps a rendered item anchored when reconcileItems removes earlier items', async () => {
+  test('keeps a rendered item anchored when removing and restoring earlier items', async () => {
     const { cleanup } = installDom();
     const viewer = new CodeView();
     const root = createRoot({ height: ROOT_HEIGHT });
@@ -395,6 +424,18 @@ describe('CodeView scroll anchoring', () => {
       const anchorShift = anchorTopBeforeRemoval - anchorTopAfterRemoval;
       expect(anchorShift).toBeGreaterThan(0);
       expect(scrollTopBeforeRemoval - scrollTopAfterRemoval).toBe(anchorShift);
+
+      // Prepending the removed items should keep the anchor mounted in place.
+      const anchorElement = viewer
+        .getRenderedItems()
+        .find((item) => item.id === anchorId)?.element;
+      expect(anchorElement).toBeDefined();
+      await renderItems(viewer, items);
+      expect(viewer.getTopForItem(anchorId)).toBe(anchorTopBeforeRemoval);
+      expect(viewer.getScrollTop()).toBe(scrollTopBeforeRemoval);
+      expect(
+        viewer.getRenderedItems().find((item) => item.id === anchorId)?.element
+      ).toBe(anchorElement);
     } finally {
       viewer.cleanUp();
       await wait(0);

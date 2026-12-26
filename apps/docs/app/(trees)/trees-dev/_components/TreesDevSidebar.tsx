@@ -11,8 +11,11 @@ import { Switch } from '@/components/ui/switch';
 const DEMO_PAGES = [
   { slug: '', label: 'Main Demo' },
   { slug: 'react', label: 'React' },
+  { slug: 'folder-loading', label: 'Folder loading' },
+  { slug: 'streaming', label: 'Streaming AOSP' },
   { slug: 'responsiveness', label: 'Responsiveness' },
   { slug: 'density', label: 'Density' },
+  { slug: 'truncation', label: 'Truncation' },
   { slug: 'search', label: 'Search' },
   { slug: 'git-status', label: 'Git Status' },
   { slug: 'item-customization', label: 'Item Customization' },
@@ -22,6 +25,8 @@ const DEMO_PAGES = [
 export function TreesDevSidebar({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const {
+    engineMode,
+    setEngineMode,
     flattenEmptyDirectories,
     setFlattenEmptyDirectories,
     handleResetControls,
@@ -42,7 +47,12 @@ export function TreesDevSidebar({ onNavigate }: { onNavigate?: () => void }) {
             ? pathname === '/trees-dev'
             : pathname.startsWith(`/trees-dev/${slug}`);
         return (
-          <NavLink key={slug} href={href} active={isActive}>
+          <NavLink
+            key={slug}
+            href={engineMode === 'wasm' ? href + '?engine=wasm' : href}
+            active={isActive}
+            prefetch={pathname !== '/trees-dev/streaming'}
+          >
             {label}
           </NavLink>
         );
@@ -55,6 +65,35 @@ export function TreesDevSidebar({ onNavigate }: { onNavigate?: () => void }) {
       </p>
 
       <div className="flex flex-col gap-3 px-3 py-1">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <Switch
+              id="prefer-wasm"
+              data-tree-demo-engine-action="toggle"
+              aria-describedby="engine-help"
+              checked={engineMode === 'wasm'}
+              onCheckedChange={(checked) =>
+                setEngineMode(checked ? 'wasm' : 'js')
+              }
+            />
+            <Label htmlFor="prefer-wasm" className="cursor-pointer text-xs">
+              Prefer WebAssembly
+            </Label>
+          </div>
+          <p id="engine-help" className="text-muted-foreground text-xs">
+            Switching restarts the demo.
+          </p>
+          <div role="status" className="text-xs font-medium">
+            <span className="hidden group-has-[[data-file-tree-engine=wasm]]/demos:block">
+              Running WebAssembly
+            </span>
+            <span className="hidden group-has-[[data-file-tree-engine=js]]/demos:block">
+              {engineMode === 'wasm'
+                ? 'JavaScript fallback'
+                : 'Running JavaScript'}
+            </span>
+          </div>
+        </div>
         <div className="flex items-center gap-2">
           <Switch
             id="flatten-empty-directories"

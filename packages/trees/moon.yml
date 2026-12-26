@@ -16,15 +16,21 @@ tasks:
   # Replaces the tsdown tag build: path-store sources are inlined into the
   # bundle, asserted after every build so it never leaks as a runtime import.
   build:
-    script: 'tsdown --clean && bun scripts/assert-no-path-store.ts'
+    script:
+      'tsdown --clean && bun scripts/assert-no-path-store.ts && bun
+      scripts/assert-consumer-bundles.ts'
     deps:
       - '^:build'
     inputs:
       - 'src/**/*'
       - 'scripts/assert-no-path-store.ts'
+      - 'scripts/assert-consumer-bundles.ts'
+      - 'package.json'
       - 'tsdown.config.ts'
       - 'tsconfig.json'
       - '/packages/path-store/src/**/*'
+      - '/packages/path-store-wat/lib/**/*'
+      - '/packages/path-store-wat/src/**/*'
     outputs:
       - 'dist'
     options:
@@ -62,6 +68,7 @@ tasks:
     inputs:
       - 'src/**/*'
       - 'test/e2e/**/*'
+      - '$TREES_CROSS_BROWSER'
     options:
       envFile: '/.env.worktree'
 

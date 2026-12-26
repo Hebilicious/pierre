@@ -6,14 +6,19 @@ when the row needs product-specific metadata that is not Git state.
 #### Start with built-in `gitStatus`
 
 `gitStatus` is the default row-signal path. It attaches statuses to canonical
-paths. Folders can reflect changed descendants automatically.
+paths. Folders show a change marker when at least one descendant has a
+non-ignored status. An ignored folder keeps its ignored styling and shows the
+change dot if a descendant has an explicit non-ignored status. This also applies
+to collapsed and flattened folders. Ignored descendants alone do not trigger a
+dot.
 
 Trees supports these built-in statuses:
 
 - `added`
 - `modified`
 - `deleted`
-- `ignored`
+- `ignored` (inherited from folders, including flattened ones, unless a child
+  has its own status)
 - `renamed`
 - `untracked`
 
@@ -34,8 +39,9 @@ Examples are new commits, branches, comparison views, or status visibility.
 
 <DocsCodeExample {...GIT_STATUS_SET} />
 
-This step keeps the runtime accurate. It does not promise a filesystem watcher
-or a repo-sync framework.
+For a partial update, call `model.applyGitStatusPatch({ remove, set })`. Pass
+paths to `remove` and status entries to `set`. The model applies removals first
+and preserves statuses that neither list mentions.
 
 #### Add custom row annotations with `renderRowDecoration`
 
@@ -43,8 +49,15 @@ Use `renderRowDecoration` when the row needs metadata that is not Git-like.
 
 <DocsCodeExample {...GIT_STATUS_ROW_DECORATION} />
 
-Good fits include generated-file markers, remote-storage indicators, validation
-markers, and short secondary labels.
+A text decoration can display an icon before its label. For example, return
+`{ leadingIcon: 'file-tree-icon-lock', text: 'Read only' }`. Like `icon`,
+`leadingIcon` accepts a symbol name or an object with `name` and optional
+`width`, `height`, and `viewBox`. Built-in names honor `icons.remap`.
+
+To show several colors, supply `parts` as an array of `{ text, color }` entries.
+The icon appears before the parts, which replace the visible `text`. Trees adds
+the `title` or, if blank, the `text` to the row’s accessible name. Include the
+meaning of the icon and parts in that summary.
 
 #### Choose between the two paths
 

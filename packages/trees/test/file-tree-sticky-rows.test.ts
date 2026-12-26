@@ -1,14 +1,10 @@
 import { getVirtualizationWorkload } from '@pierre/tree-test-data';
 import { describe, expect, test } from 'bun:test';
 
-import { preparePresortedFileTreeInput } from '../src/index';
 import {
-  computeStickyWindowLayout,
-  computeWindowRange,
   FILE_TREE_DEFAULT_ITEM_HEIGHT,
-  FILE_TREE_DEFAULT_OVERSCAN,
-  FILE_TREE_DEFAULT_VIEWPORT_HEIGHT,
-} from '../src/model/virtualization';
+  preparePresortedFileTreeInput,
+} from '../src/index';
 import { flushDom, installDom } from './helpers/dom';
 import { loadFileTree, loadFileTreeController } from './helpers/loadFileTree';
 import {
@@ -290,6 +286,48 @@ describe('file-tree sticky rows', () => {
 
       fileTree.cleanUp();
       expectedController.destroy();
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('a pinned folder reflects new decorations during sub-row scrolling', async () => {
+    const { cleanup, dom } = installDom();
+    try {
+      const FileTree = await loadFileTree();
+      const containerWrapper = dom.window.document.createElement('div');
+      dom.window.document.body.appendChild(containerWrapper);
+      let badge = 'old';
+      const tree = new FileTree({
+        paths: Array.from({ length: 20 }, (_, i) => `src/${i}.ts`),
+        initialExpandedPaths: ['src/'],
+        stickyFolders: true,
+        initialVisibleRowCount: 4,
+        renderRowDecoration: () => ({ text: badge }),
+      });
+      tree.render({ containerWrapper });
+      await flushDom();
+      const root = tree.getFileTreeContainer()?.shadowRoot;
+      const viewport = root?.querySelector(
+        '[data-file-tree-virtualized-scroll]'
+      );
+      if (!(viewport instanceof dom.window.HTMLElement)) {
+        throw new Error('missing scroll element');
+      }
+      const scroll = async (top: number) => {
+        viewport.scrollTop = top;
+        viewport.dispatchEvent(new dom.window.Event('scroll'));
+        await flushDom();
+      };
+      await scroll(31);
+      const folder = getStickyRowButton(root, dom, 'src/');
+      expect(folder.textContent).toContain('old');
+      badge = 'new';
+      await scroll(32);
+      expect(getStickyRowButton(root, dom, 'src/')).toBe(folder);
+      expect(folder.textContent).toContain('new');
+      expect(folder.getAttribute('aria-label')).toContain('new');
+      tree.cleanUp();
     } finally {
       cleanup();
     }
@@ -598,6 +636,9 @@ describe('file-tree sticky rows', () => {
         throw new Error('expected src/lib directory item');
       }
       expect(libDirectory.isExpanded()).toBe(true);
+      expect(
+        getStickyRowButton(shadowRoot, dom, 'src/lib/').dataset.itemSelected
+      ).toBe('true');
 
       fileTree.cleanUp();
     } finally {
@@ -988,6 +1029,14 @@ describe('file-tree sticky rows', () => {
       expect(stickyButton.getAttribute('id')).toBeNull();
       expect(stickyButton.tabIndex).toBe(-1);
 
+      fileTree.setIcons({ folder: 'custom-folder' });
+      await flushDom();
+      expect(
+        getStickyRowButton(shadowRoot, dom, 'src/lib/')
+          .querySelector('use')
+          ?.getAttribute('href')
+      ).toBe('#custom-folder');
+
       fileTree.cleanUp();
     } finally {
       cleanup();
@@ -1055,39 +1104,5 @@ describe('file-tree sticky rows', () => {
     } finally {
       cleanup();
     }
-  });
-
-  test('computes a stable window range and sticky layout', () => {
-    const initialRange = computeWindowRange({
-      itemCount: 200,
-      itemHeight: FILE_TREE_DEFAULT_ITEM_HEIGHT,
-      overscan: FILE_TREE_DEFAULT_OVERSCAN,
-      scrollTop: 0,
-      viewportHeight: FILE_TREE_DEFAULT_VIEWPORT_HEIGHT,
-    });
-    const scrolledRange = computeWindowRange(
-      {
-        itemCount: 200,
-        itemHeight: FILE_TREE_DEFAULT_ITEM_HEIGHT,
-        overscan: FILE_TREE_DEFAULT_OVERSCAN,
-        scrollTop: 1800,
-        viewportHeight: FILE_TREE_DEFAULT_VIEWPORT_HEIGHT,
-      },
-      initialRange
-    );
-    const layout = computeStickyWindowLayout({
-      itemCount: 200,
-      itemHeight: FILE_TREE_DEFAULT_ITEM_HEIGHT,
-      range: scrolledRange,
-      viewportHeight: FILE_TREE_DEFAULT_VIEWPORT_HEIGHT,
-    });
-
-    expect(initialRange.start).toBe(0);
-    expect(scrolledRange.start).toBeGreaterThan(0);
-    expect(scrolledRange.end).toBeGreaterThan(scrolledRange.start);
-    expect(layout.totalHeight).toBe(200 * FILE_TREE_DEFAULT_ITEM_HEIGHT);
-    expect(layout.offsetHeight).toBe(
-      scrolledRange.start * FILE_TREE_DEFAULT_ITEM_HEIGHT
-    );
   });
 });

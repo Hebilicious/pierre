@@ -6,6 +6,7 @@ import { loadFileTree, loadFileTreeController } from './helpers/loadFileTree';
 import {
   computeExpectedRenderedWindow,
   createResizeObserverEntry,
+  getItemButton,
   getMountedItemPaths,
   getVisibleIndexForPath,
 } from './helpers/renderHarness';
@@ -34,6 +35,72 @@ describe('file-tree virtualization windows', () => {
       getResizeObserverViewportHeight(createResizeObserverEntry(undefined, 0))
     ).toBeNull();
   });
+
+  test.each([false, true])(
+    'bounds callback work on overlapping scrolls (decorations: %s)',
+    async (decorated) => {
+      const { cleanup, dom } = installDom();
+      try {
+        const FileTree = await loadFileTree();
+        const containerWrapper = dom.window.document.createElement('div');
+        dom.window.document.body.appendChild(containerWrapper);
+        const windowSize = 20;
+        let attributeCalls = 0;
+        let decorationCalls = 0;
+        const tree = new FileTree({
+          paths: Array.from({ length: 2000 }, (_, i) => `${i}.ts`),
+          initialVisibleRowCount: windowSize,
+          itemHeight: 30,
+          overscan: 0,
+          getRowAttributes: (row) => {
+            attributeCalls++;
+            return { 'data-review': row.path };
+          },
+          renderRowDecoration: decorated
+            ? ({ item }) => {
+                decorationCalls++;
+                return { text: item.path };
+              }
+            : undefined,
+        });
+        tree.render({ containerWrapper });
+        await flushDom();
+        const root = tree.getFileTreeContainer()?.shadowRoot;
+        const scroller = root?.querySelector(
+          '[data-file-tree-virtualized-scroll]'
+        );
+        if (!(scroller instanceof dom.window.HTMLElement)) {
+          throw new Error('missing scroll element');
+        }
+
+        // An attribute-only tree can reuse the overlap. A live decorator
+        // can refresh every mounted row but should never visit the full tree.
+        for (let step = 1; step <= 5; step++) {
+          attributeCalls = 0;
+          decorationCalls = 0;
+          scroller.scrollTop = step * 30;
+          scroller.dispatchEvent(new dom.window.Event('scroll'));
+          await flushDom();
+          const path = `${windowSize + step - 1}.ts`;
+          const entering = getItemButton(root, dom, path);
+          expect(entering.dataset.review).toBe(path);
+          expect(attributeCalls).toBeLessThanOrEqual(
+            decorated ? windowSize : 1
+          );
+          if (decorated) {
+            expect(
+              entering.querySelector('[data-item-section="decoration"]')
+                ?.textContent
+            ).toBe(path);
+            expect(decorationCalls).toBeLessThanOrEqual(windowSize);
+          }
+        }
+        tree.cleanUp();
+      } finally {
+        cleanup();
+      }
+    }
+  );
 
   test('FileTree renders and updates the visible window on scroll', async () => {
     const { cleanup, dom } = installDom();
@@ -64,8 +131,6 @@ describe('file-tree virtualization windows', () => {
       );
 
       expect(root).toBeDefined();
-      expect(shadowRoot?.innerHTML).toContain('item000.ts');
-
       if (!(scrollElement instanceof dom.window.HTMLElement)) {
         throw new Error('missing scroll element');
       }
@@ -73,10 +138,85 @@ describe('file-tree virtualization windows', () => {
       const viewport = scrollElement;
       viewport.scrollTop = 1500;
       viewport.dispatchEvent(new dom.window.Event('scroll'));
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await flushDom();
 
-      expect(shadowRoot?.innerHTML).toContain('item040.ts');
-      expect(shadowRoot?.innerHTML).not.toContain('item000.ts');
+      const getMountedButtons = () =>
+        new Map(
+          getMountedItemPaths(shadowRoot, dom).map((path) => [
+            path,
+            getItemButton(shadowRoot, dom, path),
+          ])
+        );
+      let previous = getMountedButtons();
+      const windowSize = previous.size;
+      expect([...previous.keys()][0]).toBe('item040.ts');
+
+      // These rows stay mounted through the small scrolls, then leave on the first jump.
+      const held = ['item054.ts', 'item055.ts'].map((path) =>
+        getItemButton(shadowRoot, dom, path)
+      );
+      const cancelled = getItemButton(shadowRoot, dom, 'item056.ts');
+      const contactEvent = (type: string, buttons: HTMLButtonElement[]) =>
+        Object.assign(new dom.window.Event(type, { bubbles: true }), {
+          touches: buttons.map((target) => ({ target })),
+        });
+      const fingers = [...held, cancelled];
+      for (const [index, button] of fingers.entries()) {
+        button.dispatchEvent(
+          contactEvent('touchstart', fingers.slice(0, index + 1))
+        );
+      }
+      cancelled.dispatchEvent(contactEvent('touchcancel', held));
+
+      // A shift of 11 retains rows by path. At 12, half the 24-row
+      // window changes and unpressed buttons can be reused in place.
+      expect(windowSize).toBe(24);
+      for (const [offset, recycle] of [
+        [1, false],
+        [0, false],
+        [11, false],
+        [23, true],
+        [11, true],
+        [40, true],
+        [0, true],
+      ] as const) {
+        viewport.scrollTop = 1500 + offset * 30;
+        viewport.dispatchEvent(new dom.window.Event('scroll'));
+        await flushDom();
+
+        const current = getMountedButtons();
+        const start = 40 + offset;
+        expect([...current.keys()]).toEqual(
+          paths.slice(start, start + windowSize)
+        );
+        if (!recycle) {
+          for (const [path, button] of previous) {
+            if (current.has(path)) {
+              expect(current.get(path)).toBe(button);
+            } else {
+              expect(button.isConnected).toBe(false);
+            }
+          }
+        } else {
+          const previousButtons = [...previous.values()];
+          [...current.values()].forEach((button, index) => {
+            const oldButton = previousButtons[index];
+            expect(button === oldButton).toBe(!held.includes(oldButton));
+          });
+        }
+        previous = current;
+      }
+
+      // This button was in overscan when it rendered. Clicking it after it
+      // scrolls into view must use the current viewport to show focus.
+      const incoming = getItemButton(shadowRoot, dom, 'item056.ts');
+      viewport.scrollTop = 53 * 30;
+      viewport.dispatchEvent(new dom.window.Event('scroll'));
+      await flushDom();
+      expect(getItemButton(shadowRoot, dom, 'item056.ts')).toBe(incoming);
+      incoming.click();
+      await flushDom(2);
+      expect(incoming.dataset.itemFocused).toBe('true');
 
       fileTree.cleanUp();
     } finally {

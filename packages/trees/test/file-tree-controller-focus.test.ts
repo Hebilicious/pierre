@@ -1,8 +1,174 @@
-import { describe, expect, test } from 'bun:test';
+import { PathStore } from '@pierre/path-store';
+import { describe, expect, spyOn, test } from 'bun:test';
 
+import { FILE_TREE_RENAME_VIEW } from '../src/model/FileTreeController';
+import { preparePresortedFileTreeInput } from '../src/preparedInput';
+import { wasmEngine } from '../src/wasm';
 import { loadFileTreeController } from './helpers/loadFileTree';
 
 describe('file-tree controller focus and selection', () => {
+  test('reset retires placeholder edits and drags without mutating the replacement tree', async () => {
+    const Controller = await loadFileTreeController();
+    for (const engine of [undefined, wasmEngine]) {
+      const tree = new Controller({
+        engine,
+        preparedInput: preparePresortedFileTreeInput(['dest/', 'draft']),
+        renaming: true,
+        dragAndDrop: true,
+      });
+      const edit = tree[FILE_TREE_RENAME_VIEW]();
+      tree.startRenaming('draft', { removeIfCanceled: true });
+      tree.resetPaths({
+        preparedInput: preparePresortedFileTreeInput([
+          'dest/',
+          'draft/important.ts',
+        ]),
+      });
+      expect(edit.isActive()).toBe(false);
+      edit.cancel();
+      expect(tree.getItem('draft/important.ts')).not.toBeNull();
+
+      tree.startDrag('draft/');
+      tree.setDragTarget({
+        kind: 'directory',
+        directoryPath: 'dest/',
+        hoveredPath: 'dest/',
+        flattenedSegmentPath: null,
+      });
+      tree.resetPaths({
+        preparedInput: preparePresortedFileTreeInput(['draft/important.ts']),
+      });
+      expect(tree.completeDrag()).toBe(false);
+      expect(tree.getItem('draft/important.ts')).not.toBeNull();
+      tree.destroy();
+    }
+  });
+
+  test('an edit follows its source through a batch but stops if that item is replaced', async () => {
+    const Controller = await loadFileTreeController();
+    for (const engine of [undefined, wasmEngine]) {
+      const tree = new Controller({
+        engine,
+        preparedInput: preparePresortedFileTreeInput(['draft', 'report']),
+        renaming: true,
+      });
+      const edit = tree[FILE_TREE_RENAME_VIEW]();
+      tree.startRenaming('draft', { removeIfCanceled: true });
+      tree.move('draft', 'temp');
+      expect(edit.getPath()).toBe('temp');
+      tree.batch([
+        { type: 'move', from: 'temp', to: 'name' },
+        { type: 'move', from: 'report', to: 'name', collision: 'replace' },
+      ]);
+      expect(edit.isActive()).toBe(false);
+      edit.cancel();
+      expect(tree.getItem('name')).not.toBeNull();
+      tree.destroy();
+    }
+  });
+
+  test('search never treats a hidden selection anchor or focus target as a filtered index', async () => {
+    const Controller = await loadFileTreeController();
+    for (const engine of [undefined, wasmEngine]) {
+      const tree = new Controller({
+        engine,
+        preparedInput: preparePresortedFileTreeInput([
+          'hidden',
+          'match1',
+          'match2',
+          'match3',
+          'z',
+        ]),
+      });
+      tree.selectOnlyPath('hidden');
+      tree.setSearch('match');
+      tree.selectPathRange('match3', false);
+      expect(tree.getSelectedPaths()).toEqual(['match3']);
+      expect(tree.focusNearestPath('z')).toBe('match3');
+      expect(tree.getFocusedPath()).toBe('match3');
+      tree.destroy();
+    }
+  });
+
+  test('short offscreen ranges and nearest siblings do not project the full tree', async () => {
+    const Controller = await loadFileTreeController();
+    const tree = new Controller({
+      paths: Array.from({ length: 2000 }, (_, i) => `file${2 * i}`),
+    });
+    const project = spyOn(PathStore.prototype, 'getVisibleTreeProjectionData');
+    try {
+      tree.selectOnlyPath('file2004');
+      tree.selectPathRange('file2000', false);
+      expect(tree.getSelectedPaths()).toEqual([
+        'file2000',
+        'file2002',
+        'file2004',
+      ]);
+      expect(tree.focusNearestPath('file2001')).toBe('file2000');
+      expect(project).not.toHaveBeenCalled();
+    } finally {
+      project.mockRestore();
+      tree.destroy();
+    }
+  });
+
+  test('nearest root siblings respect custom order and skip open descendants', async () => {
+    const Controller = await loadFileTreeController();
+    const tree = new Controller({
+      paths: ['a/child', 'c/deep/nested', 'z/child'],
+      sort: (left, right) => right.path.localeCompare(left.path),
+      initialExpansion: 'open',
+      flattenEmptyDirectories: true,
+    });
+    expect(tree.focusNearestPath('b/')).toBe('c/deep/');
+    expect(tree.focusNearestPath('zz/')).toBe('z/');
+    tree.resetPaths(['src/branch/deep/nested', 'src/other']);
+    expect(tree.focusNearestPath('src/branch/')).toBe('src/branch/deep/');
+    tree.focusParentItem();
+    expect(tree.getFocusedPath()).toBe('src/');
+    tree.destroy();
+  });
+
+  test('reports canonical toggles without listing the tree and restores hidden expansion in one update', async () => {
+    const FileTreeController = await loadFileTreeController();
+    const changes: [string, boolean][] = [];
+    const tree = new FileTreeController({
+      paths: ['src/lib/a.ts', 'docs/'],
+      flattenEmptyDirectories: false,
+      onExpandedChange: (path, open) => changes.push([path, open]),
+    });
+    const lib = tree.getItem('src/lib');
+    if (lib == null || !('expand' in lib))
+      throw new Error('Expected directory');
+    const list = spyOn(PathStore.prototype, 'list');
+    try {
+      lib.expand();
+      lib.expand();
+      tree.toggleMountedDirectoryFromInput('src');
+      expect(list).not.toHaveBeenCalled();
+    } finally {
+      list.mockRestore();
+    }
+    expect(changes).toEqual([
+      ['src/', true],
+      ['src/lib/', true],
+      ['src/', false],
+    ]);
+    const saved = tree.getExpandedPaths();
+    expect(saved).toEqual(['src/lib/']);
+    let updates = 0;
+    tree.subscribe(() => updates++);
+    updates = 0;
+    tree.setExpandedPaths(['docs', 'src', 'src/', 'missing/', 'src/lib/a.ts']);
+    expect(tree.getExpandedPaths()).toEqual(['docs/', 'src/']);
+    tree.setExpandedPaths(['docs/', 'src/']);
+    expect(updates).toBe(1);
+    tree.setExpandedPaths(saved);
+    expect(tree.getExpandedPaths()).toEqual(['src/lib/']);
+    expect(changes).toHaveLength(3);
+    tree.destroy();
+  });
+
   test('controller exposes path-first visible rows without leaking numeric ids', async () => {
     const FileTreeController = await loadFileTreeController();
 
@@ -193,6 +359,74 @@ describe('file-tree controller focus and selection', () => {
     expect(controller.getFocusedIndex()).toBeGreaterThan(512);
 
     controller.destroy();
+  });
+
+  test('reset and navigation keep a bounded projection with focus beyond the first window', async () => {
+    const FileTreeController = await loadFileTreeController();
+    const paths = Array.from({ length: 800 }, (_, i) => `src/file${i}.ts`);
+    const target = 'src/file511.ts';
+    const controller = new FileTreeController({
+      initialExpansion: 'open',
+      paths: [target],
+      renaming: true,
+    });
+    controller.startRenaming(target);
+    const project = spyOn(PathStore.prototype, 'getVisibleTreeProjectionData');
+    const list = spyOn(PathStore.prototype, 'list');
+    try {
+      controller.resetPaths({
+        preparedInput: preparePresortedFileTreeInput(paths),
+      });
+      expect(controller.getVisibleCount()).toBe(801);
+      expect(controller.getFocusedIndex()).toBe(512);
+      expect(controller[FILE_TREE_RENAME_VIEW]().getPath()).toBe(target);
+      controller[FILE_TREE_RENAME_VIEW]().cancel();
+      expect(controller.getVisibleRows(511, 513)[1]).toMatchObject({
+        ancestorPaths: ['src/'],
+        isFocused: true,
+        isSelected: true,
+        path: target,
+        posInSet: 511,
+        setSize: 800,
+      });
+      expect(
+        controller.getStickyRowCandidates(512 * 30, 30)?.[0]?.row.path
+      ).toBe('src/');
+
+      controller.extendSelectionFromFocused(-1);
+      expect(controller.getSelectedPaths()).toEqual([target, 'src/file510.ts']);
+      controller.focusNextItem();
+      expect(controller.getFocusedPath()).toBe(target);
+      controller.scrollToPath('src/file700.ts');
+      expect(controller.getScrollRequest()?.visibleIndex).toBe(701);
+      controller.focusLastItem();
+      expect(controller.getFocusedPath()).toBe('src/file799.ts');
+      expect(project.mock.calls).toEqual([[512]]);
+      expect(list).not.toHaveBeenCalled();
+    } finally {
+      list.mockRestore();
+      project.mockRestore();
+      controller.destroy();
+    }
+  });
+
+  test('reset resolves a hidden child to its flattened ancestor beyond the initial window', async () => {
+    const FileTreeController = await loadFileTreeController();
+    const target = 'z/deep/target.ts';
+    const tree = new FileTreeController({
+      flattenEmptyDirectories: true,
+      initialExpandedPaths: ['z/', 'z/deep/'],
+      initialSelectedPaths: [target],
+      paths: [target],
+    });
+    tree.resetPaths(
+      [...Array.from({ length: 600 }, (_, i) => `dir${i}/`), target],
+      { initialExpandedPaths: [] }
+    );
+    expect(tree.getFocusedPath()).toBe('z/deep/');
+    expect(tree.resolveNearestVisiblePath(target)).toBe('z/deep/');
+    expect(tree.getSelectedPaths()).toEqual([target]);
+    tree.destroy();
   });
 
   test('resetPaths prunes stale selections and resets a hidden range anchor', async () => {

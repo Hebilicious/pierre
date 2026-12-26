@@ -29,6 +29,7 @@ export interface MoveTarget {
 
 export interface PathStoreState {
   activeNodeCount: number;
+  compareRootNames?: (left: string, right: string) => number;
   collapsedDirectoryIds: Set<NodeId>;
   collapseNewDirectoriesByDefault: boolean;
   defaultExpansion: PathStoreInitialExpansion;
@@ -150,25 +151,25 @@ export function setDirectoryExpanded(
   }
 
   const expandedByDefault = isDirectoryExpandedByDefault(state, node);
+  // A move can flip the depth-based default while retaining an explicit
+  // override. Clear the opposite override even if the new one is also needed.
   if (expanded) {
-    if (expandedByDefault) {
+    if (state.hasCollapsedDirectoryOverrides) {
       state.collapsedDirectoryIds.delete(nodeId);
       state.hasCollapsedDirectoryOverrides =
         state.collapsedDirectoryIds.size > 0;
-      return;
     }
-
-    state.expandedDirectoryIds.add(nodeId);
-    return;
-  }
-
-  if (expandedByDefault) {
-    state.collapsedDirectoryIds.add(nodeId);
-    state.hasCollapsedDirectoryOverrides = true;
+    if (!expandedByDefault) {
+      state.expandedDirectoryIds.add(nodeId);
+    }
     return;
   }
 
   state.expandedDirectoryIds.delete(nodeId);
+  if (expandedByDefault) {
+    state.collapsedDirectoryIds.add(nodeId);
+    state.hasCollapsedDirectoryOverrides = true;
+  }
 }
 
 function getOrCreateDirectoryLoadInfo(
@@ -195,13 +196,6 @@ export function getDirectoryLoadState(
   nodeId: NodeId
 ): PathStoreDirectoryLoadState {
   return state.directoryLoadInfoById.get(nodeId)?.state ?? 'loaded';
-}
-
-export function getDirectoryLoadError(
-  state: PathStoreState,
-  nodeId: NodeId
-): string | null {
-  return state.directoryLoadInfoById.get(nodeId)?.errorMessage ?? null;
 }
 
 export function beginDirectoryLoad(

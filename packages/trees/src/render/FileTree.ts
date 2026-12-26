@@ -6,6 +6,7 @@ import {
   isColoredBuiltInIconSet,
 } from '../builtInIcons';
 import {
+  ensureFileTreeStyles,
   FileTreeContainerLoaded,
   prepareFileTreeShadowRoot,
 } from '../components/web-components';
@@ -29,19 +30,30 @@ import {
 import type { FileTreeViewProps } from '../model/internalTypes';
 import type {
   FileTreeBatchOperation,
+  FileTreeChildLoad,
+  FileTreeChildLoader,
+  FileTreeChildPage,
+  FileTreeCompactOptions,
+  FileTreeCompactSource,
   FileTreeCompositionOptions,
+  FileTreeDirectoryLoadState,
   FileTreeGitStatusPatch,
   FileTreeHydrationProps,
   FileTreeItemHandle,
   FileTreeLabels,
   FileTreeListener,
+  FileTreeLoadConnection,
   FileTreeMoveOptions,
   FileTreeMutationEventForType,
   FileTreeMutationEventType,
   FileTreeMutationHandle,
   FileTreeOptions,
+  FileTreePathSource,
+  FileTreePathStream,
+  FileTreePathStreamOptions,
   FileTreePublicId,
   FileTreeRemoveOptions,
+  FileTreeRenderOptions,
   FileTreeRenderProps,
   FileTreeResetOptions,
   FileTreeResetPreparedOptions,
@@ -190,10 +202,7 @@ export class FileTree
   readonly #searchFakeFocus: boolean;
   readonly #slotHost = new FileTreeManagedSlotHost();
   readonly #density: FileTreeDensityPreset;
-  readonly #viewOptions: Pick<
-    FileTreeOptions,
-    'initialVisibleRowCount' | 'itemHeight' | 'overscan' | 'stickyFolders'
-  >;
+  readonly #viewOptions: FileTreeRenderOptions;
   #fileTreeContainer: HTMLElement | undefined;
   #gitStatusState: FileTreeGitStatusState | null;
   #icons: FileTreeOptions['icons'];
@@ -217,6 +226,7 @@ export class FileTree
       composition,
       density,
       fileTreeSearchMode,
+      getRowAttributes,
       gitStatus,
       id,
       initialSearchQuery,
@@ -232,6 +242,8 @@ export class FileTree
       searchBlurBehavior,
       searchFakeFocus,
       stickyFolders,
+      flattenedSegmentsTruncation,
+      nameTruncationPriority,
       unsafeCSS,
       initialVisibleRowCount,
       ...controllerOptions
@@ -250,9 +262,12 @@ export class FileTree
     this.#searchFakeFocus = searchFakeFocus === true;
     this.#density = resolveFileTreeDensity(density, itemHeight);
     this.#viewOptions = {
+      getRowAttributes,
       itemHeight: this.#density.itemHeight,
       overscan,
       stickyFolders,
+      flattenedSegmentsTruncation,
+      nameTruncationPriority,
       initialVisibleRowCount,
     };
     this.#controller = new FileTreeController({
@@ -282,6 +297,7 @@ export class FileTree
     this.#slotHost.setHost(null);
     if (this.#fileTreeContainer != null) {
       delete this.#fileTreeContainer.dataset.fileTreeVirtualized;
+      delete this.#fileTreeContainer.dataset.fileTreeEngine;
       this.#removeOwnedDensityHostStyle(this.#fileTreeContainer);
       this.#fileTreeContainer = undefined;
     }
@@ -323,6 +339,110 @@ export class FileTree
     end: number
   ): readonly FileTreeVisibleRow[] {
     return this.#controller.getVisibleRows(start, end);
+  }
+
+  /** Experimental Wasm-only lookup in canonical order, including hidden files. */
+  public findFirstFile(
+    query: string,
+    signal: AbortSignal
+  ): Promise<string | null> {
+    return this.#controller.findFirstFile(query, signal);
+  }
+
+  #reservedStream?: { run: FileTreePathStream; rows: number };
+
+  // Reserve only viewport space. Item, selection and keyboard APIs continue
+  // to operate on committed paths. A cancelled run may settle after a restart.
+  #refreshStreamView(): void {
+    const mounted = this.#getMountedTreeElements();
+    if (mounted != null)
+      renderFileTreeRoot(mounted.wrapper, this.#getViewProps());
+  }
+
+  /** Stream ordered paths into the current model while keeping committed rows readable. */
+  public streamPaths(
+    source: FileTreePathSource,
+    options?: FileTreePathStreamOptions
+  ): FileTreePathStream {
+    return this.#startReservedStream(options?.estimatedVisibleRowCount, () =>
+      this.#controller.streamPaths(source, options)
+    );
+  }
+
+  /** Stage a full compact listing behind a Wasm preview. Structural edits cancel the load. */
+  public loadCompactPaths(
+    source: FileTreeCompactSource,
+    options: FileTreeCompactOptions
+  ): FileTreePathStream {
+    return this.#startReservedStream(options.estimatedVisibleRowCount, () =>
+      this.#controller.loadCompactPaths(source, options)
+    );
+  }
+
+  #startReservedStream(
+    rows: number | undefined,
+    start: () => FileTreePathStream
+  ): FileTreePathStream {
+    if (rows != null && (!Number.isSafeInteger(rows) || rows < 0))
+      throw new RangeError('Expected a non-negative visible row count');
+    const run = start();
+    if (rows != null) {
+      this.#reservedStream = { run, rows };
+      this.#refreshStreamView();
+      void run.done.then(() => {
+        if (this.#reservedStream?.run !== run) return;
+        this.#reservedStream = undefined;
+        this.#refreshStreamView();
+      });
+    }
+    return run;
+  }
+
+  /** Attach a caller-owned page source. Dispose the connection to stop automatic requests. */
+  public loadOnExpand(loader: FileTreeChildLoader): FileTreeLoadConnection {
+    return this.#controller.loadOnExpand(loader);
+  }
+
+  /** Apply a complete listing of direct children. Use null for the root.
+   * Missing entries are removed recursively. Matching directories retain
+   * their children and load state, even if listed in unloadedDirectories.
+   */
+  public replaceChildren(
+    path: string | null,
+    listing: FileTreeChildPage
+  ): void {
+    this.#controller.replaceChildren(path, listing);
+  }
+
+  public markDirectoryUnloaded(path: string): void {
+    this.#controller.markDirectoryUnloaded(path);
+  }
+
+  public getDirectoryLoadState(path: string): FileTreeDirectoryLoadState {
+    return this.#controller.getDirectoryLoadState(path);
+  }
+
+  public beginChildLoad(path: string): FileTreeChildLoad {
+    return this.#controller.beginChildLoad(path);
+  }
+
+  /** Return expanded directories, excluding temporary search changes. */
+  public getExpandedPaths(): readonly string[] {
+    return this.#controller.getExpandedPaths();
+  }
+
+  /** Restore known directory states without echoing individual toggles. */
+  public setExpandedPaths(paths: readonly string[]): void {
+    this.#controller.setExpandedPaths(paths);
+  }
+
+  /** Restore a preview selection and its shift-click anchor in one update.
+   * Missing paths are ignored, for example after a failed stream. */
+  public restoreSelection(
+    paths: readonly string[],
+    anchor: string | null
+  ): void {
+    this.#controller.restoreSelection(paths, anchor);
   }
 
   public getSelectedPaths(): readonly string[] {
@@ -493,6 +613,10 @@ export class FileTree
         pathsOrOptions as FileTreeResetPreparedOptions
       );
     }
+    if (this.#fileTreeContainer != null) {
+      this.#fileTreeContainer.dataset.fileTreeEngine =
+        this.#controller.getActiveEngine();
+    }
   }
 
   // Deliberately rerenders even when the same object reference is passed again.
@@ -558,36 +682,53 @@ export class FileTree
     const host = this.#prepareHost(fileTreeContainer);
     const wrapper = this.#getOrCreateWrapper(host);
     this.#syncHeaderSlotContent();
+    // Preact hydration preserves server attributes. Reconcile cached marker
+    // markup normally so the old labels and inline fallback CSS get updated.
+    if (wrapper.querySelector('[data-truncate-grid]') != null) {
+      const shadow = host.shadowRoot;
+      const inlineStyle = shadow?.querySelector(
+        `style[${FILE_TREE_STYLE_ATTRIBUTE}]`
+      );
+      if (shadow != null && inlineStyle != null) {
+        inlineStyle.remove();
+        ensureFileTreeStyles(shadow);
+      }
+      renderFileTreeRoot(wrapper, this.#getViewProps());
+      return;
+    }
     hydrateFileTreeRoot(wrapper, this.#getViewProps());
   }
 
   public render({
     containerWrapper,
     fileTreeContainer,
+    preview,
   }: FileTreeRenderProps): void {
+    if (
+      preview != null &&
+      (!Number.isFinite(preview.scrollTop) || preview.scrollTop < 0)
+    )
+      throw new RangeError('Expected a non-negative preview scroll offset');
     const host = this.#prepareHost(
       fileTreeContainer ?? this.#fileTreeContainer,
       containerWrapper
     );
     const wrapper = this.#getOrCreateWrapper(host);
     this.#syncHeaderSlotContent();
-    renderFileTreeRoot(wrapper, this.#getViewProps());
+    renderFileTreeRoot(wrapper, {
+      ...this.#getViewProps(),
+      preview,
+    });
   }
 
-  #getInitialViewOptions(): {
-    initialViewportHeight: number;
-    itemHeight?: number;
-    overscan?: number;
-    stickyFolders?: boolean;
-  } {
+  #getInitialViewOptions() {
+    const { initialVisibleRowCount, ...options } = this.#viewOptions;
     return {
+      ...options,
       initialViewportHeight: resolveInitialViewportHeight({
-        initialVisibleRowCount: this.#viewOptions.initialVisibleRowCount,
-        itemHeight: this.#viewOptions.itemHeight,
+        initialVisibleRowCount,
+        itemHeight: options.itemHeight,
       }),
-      itemHeight: this.#viewOptions.itemHeight,
-      overscan: this.#viewOptions.overscan,
-      stickyFolders: this.#viewOptions.stickyFolders,
     };
   }
 
@@ -595,6 +736,7 @@ export class FileTree
     return {
       composition: this.#composition,
       controller: this.#controller,
+      estimatedVisibleRowCount: this.#reservedStream?.rows,
       gitStatusByPath: this.#gitStatusState?.statusByPath,
       ignoredGitDirectories: this.#gitStatusState?.ignoredDirectoryPaths,
       directoriesWithGitChanges: this.#gitStatusState?.directoriesWithChanges,
@@ -825,6 +967,7 @@ export class FileTree
     prepareFileTreeShadowRoot(host, shadowRoot);
     this.#syncUnsafeCSS(shadowRoot);
     host.dataset.fileTreeVirtualized = 'true';
+    host.dataset.fileTreeEngine = this.#controller.getActiveEngine();
     host.style.display = 'flex';
     this.#applyDensityHostStyle(host);
     this.#slotHost.setHost(host);
@@ -881,12 +1024,14 @@ export function preloadFileTree(options: FileTreeOptions): FileTreeSsrPayload {
     composition,
     density,
     fileTreeSearchMode,
+    getRowAttributes,
     gitStatus,
     id,
     initialSearchQuery,
     icons,
     itemHeight,
     labels,
+    onExpandedChange: _onExpandedChange,
     onSearchChange: _onSearchChange,
     onSelectionChange: _onSelectionChange,
     overscan,
@@ -896,6 +1041,8 @@ export function preloadFileTree(options: FileTreeOptions): FileTreeSsrPayload {
     searchBlurBehavior,
     searchFakeFocus,
     stickyFolders,
+    flattenedSegmentsTruncation,
+    nameTruncationPriority,
     unsafeCSS,
     initialVisibleRowCount,
     ...controllerOptions
@@ -932,6 +1079,7 @@ export function preloadFileTree(options: FileTreeOptions): FileTreeSsrPayload {
     h(FileTreeView, {
       composition,
       controller,
+      getRowAttributes,
       gitStatusByPath: gitStatusState?.statusByPath,
       ignoredGitDirectories: gitStatusState?.ignoredDirectoryPaths,
       directoriesWithGitChanges: gitStatusState?.directoriesWithChanges,
@@ -946,6 +1094,8 @@ export function preloadFileTree(options: FileTreeOptions): FileTreeSsrPayload {
       searchEnabled: search === true,
       searchFakeFocus: searchFakeFocus === true,
       stickyFolders,
+      flattenedSegmentsTruncation,
+      nameTruncationPriority,
       initialViewportHeight,
     })
   );

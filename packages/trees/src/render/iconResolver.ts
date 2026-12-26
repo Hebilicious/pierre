@@ -21,23 +21,24 @@ export interface FileTreeResolvedIcon {
 const normalizeIconRuleKey = (value: string): string =>
   value.trim().toLowerCase();
 
-const getBaseFileName = (path: string): string => {
-  const parts = path.split('/');
-  return parts.at(-1) ?? path;
-};
+const getBaseFileName = (path: string): string =>
+  path.slice(path.lastIndexOf('/') + 1);
 
-const getExtensionCandidates = (fileName: string): string[] => {
-  const segments = fileName.toLowerCase().split('.');
+// Check compound extensions first, without splitting and rejoining the name
+// for every suffix of every file scrolling into view.
+function getExtensionCandidates(lowerFileName: string): string[] {
   const candidates: string[] = [];
-  for (let index = 1; index < segments.length; index += 1) {
-    candidates.push(segments.slice(index).join('.'));
+  let dot = lowerFileName.indexOf('.');
+  while (dot !== -1) {
+    candidates.push(lowerFileName.slice(dot + 1));
+    dot = lowerFileName.indexOf('.', dot + 1);
   }
   return candidates;
-};
+}
 
 function remapEntryToIcon(
   entry: RemappedIcon,
-  remappedFrom: SVGSpriteNames
+  remappedFrom: SVGSpriteNames | 'file-tree-icon-folder'
 ): FileTreeResolvedIcon {
   if (typeof entry === 'string') {
     return { name: entry, remappedFrom };
@@ -46,16 +47,24 @@ function remapEntryToIcon(
   return { ...entry, remappedFrom };
 }
 
-// Mirrors the legacy file-icon priority order so the current file tree can gain
-// icon tiers without creating a second icon rule system.
+/** Resolve file overrides before built-in artwork and folder glyphs before chevrons. */
 export function createFileTreeIconResolver(icons?: FileTreeIcons): {
   resolveIcon: (
     name: SVGSpriteNames,
-    filePath?: string
+    filePath?: string,
+    isExpanded?: boolean
   ) => FileTreeResolvedIcon;
 } {
   const normalizedIcons = normalizeFileTreeIcons(icons);
   const iconRemap = normalizedIcons.remap;
+  const iconByFolderName = new Map(
+    Object.entries(normalizedIcons.byFolderName ?? {}).map(
+      ([name, icon]) => [name.toLowerCase(), icon] as const
+    )
+  );
+  const iconByPath = new Map<string, RemappedIcon>(
+    Object.entries(normalizedIcons.byPath ?? {})
+  );
   const iconByFileName = new Map<string, RemappedIcon>();
   for (const [fileName, icon] of Object.entries(
     normalizedIcons.byFileName ?? {}
@@ -79,9 +88,33 @@ export function createFileTreeIconResolver(icons?: FileTreeIcons): {
 
   const resolveIcon = (
     name: SVGSpriteNames,
-    filePath?: string
+    filePath?: string,
+    isExpanded?: boolean
   ): FileTreeResolvedIcon => {
+    if (name === 'file-tree-icon-chevron' && filePath != null) {
+      let folder = normalizedIcons.folder;
+      if (iconByFolderName.size > 0) {
+        const path = filePath.endsWith('/') ? filePath.slice(0, -1) : filePath;
+        folder =
+          iconByFolderName.get(getBaseFileName(path).toLowerCase()) ?? folder;
+      }
+      if (folder != null) {
+        const icon =
+          typeof folder === 'object' && 'open' in folder
+            ? isExpanded === true
+              ? folder.open
+              : folder.closed
+            : folder;
+        // A folder glyph should not inherit the chevron's rotation.
+        return remapEntryToIcon(icon, 'file-tree-icon-folder');
+      }
+    }
     if (name === 'file-tree-icon-file' && filePath != null) {
+      const pathEntry = iconByPath.get(filePath);
+      if (pathEntry != null) {
+        return remapEntryToIcon(pathEntry, name);
+      }
+
       const fileName = getBaseFileName(filePath);
       const lowerFileName = fileName.toLowerCase();
       const fileNameEntry = iconByFileName.get(lowerFileName);
@@ -95,7 +128,7 @@ export function createFileTreeIconResolver(icons?: FileTreeIcons): {
         }
       }
 
-      const extensionCandidates = getExtensionCandidates(fileName);
+      const extensionCandidates = getExtensionCandidates(lowerFileName);
       for (const extension of extensionCandidates) {
         const extensionEntry = iconByFileExtension.get(extension);
         if (extensionEntry != null) {
@@ -105,7 +138,7 @@ export function createFileTreeIconResolver(icons?: FileTreeIcons): {
 
       const builtInToken = resolveBuiltInFileIconToken(
         normalizedIcons.set,
-        fileName,
+        lowerFileName,
         extensionCandidates
       );
       if (builtInToken != null && normalizedIcons.set !== 'none') {

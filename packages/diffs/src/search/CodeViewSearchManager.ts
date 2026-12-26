@@ -25,9 +25,11 @@ import {
 } from '../managers/UniversalRenderingManager';
 import type { FileDiffMetadata } from '../types';
 import { wrapThemeCSS } from '../utils/cssWrappers';
+import { getCSSZoom } from '../utils/cssZoom';
 import { getComposedSelectionRange } from '../utils/getComposedSelectionRange';
 import { getHighlighterThemeStyles } from '../utils/getHighlighterThemeStyles';
 import { getLineIndexForDiff } from '../utils/getLineIndexForDiff';
+import { revealHorizontally } from '../utils/revealHorizontally';
 import {
   areCodeViewSearchMatchesEqual,
   areOptionalCodeViewSearchMatchesEqual,
@@ -40,26 +42,32 @@ import {
   MAX_SEARCH_MATCHES,
   type SearchParams,
 } from './index';
-import { revealMatchHorizontally } from './revealMatchHorizontally';
 import {
   SearchHighlighter,
   type SearchHighlightRange,
 } from './SearchHighlighter';
+import { createSearchPanelSlot, type SearchPanelSlot } from './SearchPanelSlot';
 import {
   type SearchPanelReplaceHandlers,
   SearchPanelWidget,
   type SearchResult,
 } from './SearchPanelWidget';
 
-// Where the view was scrolled to: the item or line at its top and how far
-// down the viewport it sat, or the very top of the view.
-export type CodeViewSearchViewport = ScrollAnchor | 'top';
+type OpeningSelection = Pick<
+  CodeViewSearchMatch,
+  'itemId' | 'side' | 'lineNumber' | 'startCharacter' | 'endCharacter'
+>;
+
+interface OpeningSearch {
+  text: string;
+  selection?: OpeningSelection;
+}
 
 export interface CodeViewSearchState {
   // Where to go back to: the view's place before find's automatic jumps.
-  originalViewport: CodeViewSearchViewport | undefined;
+  originalViewport: ScrollAnchor | undefined;
   // Where find's own scroll last left the view.
-  matchViewport: CodeViewSearchViewport | undefined;
+  matchViewport: ScrollAnchor | undefined;
   scope: { itemId: string } | undefined;
   matches: CodeViewSearchMatch[];
   scan: CodeViewSearchScan | undefined;
@@ -98,12 +106,19 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
     currentPosition: undefined,
   };
   private panel: SearchPanelWidget<CodeViewSearchMatch> | undefined;
+  private openingSelection?: OpeningSelection;
+  private blurredPanelControl?: { element: Element; wasDisabled: boolean };
   private renderedThemeCSS: string | undefined;
   private themeDirty = true;
   private matchesDirty = false;
   private highlighter: SearchHighlighter | undefined;
 
-  constructor(private readonly view: CodeView<LAnnotation, Caret>) {}
+  constructor(
+    private readonly view: CodeView<LAnnotation, Caret>,
+    private readonly onPanelSlotChange: (
+      slot: SearchPanelSlot | undefined
+    ) => void
+  ) {}
 
   public open(options?: CodeViewOpenSearchOptions): void {
     const { view } = this;
@@ -114,8 +129,9 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
     }
     const { mode = 'replace', scope = 'focused', query } = options ?? {};
 
-    this.setScope(this.resolveScope(scope));
     let { panel } = this;
+    this.setScope(this.resolveScope(scope));
+    if (this.panel !== panel) return;
     if (panel != null) {
       if (query != null) {
         panel.setQuery(query);
@@ -125,27 +141,32 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
       return;
     }
 
+    const opening: OpeningSearch =
+      query != null ? { text: query } : this.getOpeningSearch();
+    this.openingSelection = opening.selection;
     this.highlighter ??= SearchHighlighter.create(container.ownerDocument);
+    let panelSlot: SearchPanelSlot | undefined;
     panel = new SearchPanelWidget<CodeViewSearchMatch>({
+      onPanelElementChange: this.handlePanelElementChange,
       // Ahead of a CodeView header, so the panel stays pinned to the top of the
       // scroll view instead of starting below the header.
       containerElement: view.getHeaderElement() ?? container,
+      renderSearchPanel: view.hasSearchPanelRenderer
+        ? (search) => {
+            const slot = createSearchPanelSlot(search);
+            panelSlot = slot;
+            return slot;
+          }
+        : view.options.searchOptions?.renderSearchPanel,
       themeCSS: this.renderedThemeCSS,
       unsafeCSS: view.options.unsafeCSS,
-      defaultQuery: query ?? this.getQueryFromScope(),
+      defaultQuery: opening.text,
       defaults: view.options.searchOptions?.defaults,
       mode,
       replace: this.getReplaceHandlers(),
-      onStateChange: (state) => {
-        // While a refresh is pending the counts still describe the previous
-        // scope or contents; the refresh reports the settled state.
-        if (this.matchesDirty) {
-          return;
-        }
-        const { onSearchStateChange } = view.options;
-        onSearchStateChange?.(state);
-      },
+      onStateChange: (state) => view.options.onSearchStateChange?.(state),
       onQueryChange: () => {
+        this.openingSelection = undefined;
         if (this.panel?.hasQuery() === false) {
           this.restoreViewport();
         }
@@ -154,8 +175,14 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
         this.state.pendingNavigation = undefined;
         this.state.centerNavigation = false;
       },
-      search: (searchParams) => this.search(searchParams),
+      search: (searchParams) => {
+        // A custom renderer can override the query before the panel mounts.
+        if (searchParams.text !== opening.text)
+          this.openingSelection = undefined;
+        return this.search(searchParams);
+      },
       scrollToMatch: (match) => {
+        this.openingSelection = undefined;
         this.forgetViewport();
         this.state.pendingNavigation = undefined;
         this.scrollToMatch(match);
@@ -169,27 +196,30 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
         );
       },
       onUpdate: this.updateResults,
-      onBeforeNavigate: this.settleCutOffMatch,
+      onBeforeNavigate: () => {
+        this.flushMatches();
+        this.settleCutOffMatch();
+      },
       onClose: () => {
         this.close();
       },
     });
     this.panel = panel;
-    // The panel runs its first search a frame from now. A scroll before then
-    // still comes after the query.
+    // Defer the first scan so a scroll immediately after openSearch can
+    // select the first match without jumping away from the requested viewport.
     if (panel.hasQuery()) {
       this.state.pendingNavigation = 'jump';
     }
-    panel.mount();
+    panel.mount({ deferInitialSearch: true });
     // The state callback may close the panel while it mounts.
     if (this.panel !== panel) {
       return;
     }
     root.addEventListener('click', this.handleMatchClick);
-    root.ownerDocument.addEventListener('focusin', this.handleFocusIn);
     panel.getHostElement().addEventListener('focusout', this.handlePanelBlur);
     // The panel overlays the code without blocking clicks on it.
     panel.getHostElement().dataset.searchPanelOverlay = '';
+    this.onPanelSlotChange(panelSlot);
     panel.focus();
   }
 
@@ -201,7 +231,7 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
   // Closes find at the current scroll position.
   public closeInPlace(): void {
     const { panel } = this;
-    const panelHadFocus = this.isPanelFocused();
+    const panelHadFocus = panel?.hasFocus() === true;
     const { scope } = this.state;
     this.removeListeners();
     this.panel = undefined;
@@ -210,6 +240,12 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
       return;
     }
     panel.cleanup();
+    if (this.panel == null) {
+      this.onPanelSlotChange(undefined);
+    }
+    if (this.panel != null) {
+      return;
+    }
     if (panelHadFocus) {
       this.view.restoreFocus(scope?.itemId);
     }
@@ -260,19 +296,33 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
       this.view.options.searchOptions?.disableShortcuts !== true
     ) {
       // Prevent browser find and open CodeView's panel with the focused scope.
-      // Both find shortcuts open the same panel: the replace row follows the
-      // scope rather than the key.
       event.preventDefault();
       event.stopPropagation();
-      this.open();
+      const custom =
+        this.view.hasSearchPanelRenderer ||
+        this.view.options.searchOptions?.renderSearchPanel != null;
+      this.open({ mode: custom ? shortcut : 'replace' });
     }
   };
 
   // Whether an event came from inside the find panel.
   public ownsEvent(event: Event): boolean {
-    const host = this.panel?.getHostElement();
-    return host != null && event.composedPath().includes(host);
+    return this.panel?.ownsEvent(event) === true;
   }
+
+  // Portaled controls can live outside the root that captures search keys.
+  private handlePanelElementChange = (
+    element: HTMLElement | null,
+    previous: HTMLElement | null
+  ): void => {
+    previous?.removeEventListener('keydown', this.handleKeyDown, true);
+    previous?.removeEventListener('focusout', this.handlePanelBlur);
+    if (element != null && !element.hasAttribute('tabindex')) {
+      element.tabIndex = -1;
+    }
+    element?.addEventListener('keydown', this.handleKeyDown, true);
+    element?.addEventListener('focusout', this.handlePanelBlur);
+  };
 
   // The user scrolled the view by hand, so find stops moving it.
   public userScrolled(): void {
@@ -280,11 +330,18 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
     this.keepView();
   }
 
-  // Items were added to the end of the view's list.
+  // Only a global scan includes appended items. A running scan picks them up
+  // on its next slice. Resume a finished scan with its existing matches.
   public addItems(count: number): void {
     const { scan, scope } = this.state;
-    if (scope == null) scan?.addItems(count);
-    this.markMatchesDirty();
+    if (scope != null || scan == null) {
+      return;
+    }
+    const wasFinished = scan.finished;
+    scan.addItems(count);
+    if (wasFinished && !scan.finished) {
+      this.panel?.updateMatches({ skipNavigation: true });
+    }
   }
 
   // An item is about to be removed from the view's list.
@@ -297,6 +354,9 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
   // An item got a new id.
   public renameItem(oldId: string, newId: string): void {
     const { state } = this;
+    if (this.openingSelection?.itemId === oldId) {
+      this.openingSelection.itemId = newId;
+    }
     if (state.scope?.itemId === oldId) {
       state.scope = { itemId: newId };
     }
@@ -362,12 +422,8 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
       this.state.scope?.itemId === itemId &&
       this.panel?.hasReplaceHandlers() === false
     ) {
-      this.markMatchesDirty();
+      this.rescanItem(itemId);
     }
-  }
-
-  private isPanelFocused(): boolean {
-    return this.panel?.getHostElement().shadowRoot?.activeElement != null;
   }
 
   private setScope(scope: CodeViewSearchState['scope']): void {
@@ -375,39 +431,47 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
       return;
     }
     this.invalidateScan();
+    this.openingSelection = undefined;
     this.state.scope = scope;
     this.state.pendingNavigation = undefined;
     this.state.centerNavigation = false;
     this.markMatchesDirty();
   }
 
-  // Editor callbacks identify the owner. Document focus is only needed to
-  // clear scope when focus leaves the panel or moves to non-editor content.
-  private handleFocusIn = (event: FocusEvent): void => {
+  public followItem(itemId: string): void {
+    if (this.panel != null) {
+      this.setScope(this.resolveScope({ itemId }));
+    }
+  }
+
+  // A renderer can disable or remove the focused control after Replace All.
+  // Check where focus settled once the renderer has finished updating.
+  private handlePanelBlur = (event: FocusEvent): void => {
+    const element = event.composedPath()[0];
+    if (event.relatedTarget != null || !(element instanceof Element)) {
+      return;
+    }
+    this.blurredPanelControl = {
+      element,
+      wasDisabled: element.matches(':disabled'),
+    };
+    queueRender(this.restorePanelFocus);
+  };
+
+  private restorePanelFocus = (): void => {
+    const { panel, blurredPanelControl } = this;
+    this.blurredPanelControl = undefined;
+    if (blurredPanelControl == null) {
+      return;
+    }
+    const { element, wasDisabled } = blurredPanelControl;
+    const { ownerDocument } = element;
     if (
-      this.view.shouldFixContainerFocus &&
-      event.composedPath()[0] === this.view.getContainerElement()
+      (wasDisabled || !element.isConnected) &&
+      ownerDocument.activeElement === ownerDocument.body
     ) {
-      return;
+      panel?.focus();
     }
-    this.syncFocus();
-  };
-
-  // Native blur can finish before the next target receives focus. Resolve it
-  // on the next frame so moving into the panel does not briefly widen search.
-  private handlePanelBlur = (): void => {
-    queueRender(this.syncFocus);
-  };
-
-  public syncFocus = (): void => {
-    if (this.panel == null || this.isPanelFocused()) {
-      return;
-    }
-    this.setScope(
-      this.view.focusedEditor != null
-        ? { itemId: this.view.focusedEditor.id }
-        : undefined
-    );
   };
 
   // A click on highlighted text picks the match without scrolling to it.
@@ -454,17 +518,18 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
     this.forgetViewport();
     state.pendingNavigation = undefined;
     state.pendingHorizontalReveal = false;
+    this.openingSelection = undefined;
     this.setResults(matches, match);
     this.matchesDirty = true;
     this.flushMatches();
   };
 
   private removeListeners(): void {
+    this.blurredPanelControl = undefined;
     const { view, panel } = this;
     const root = view.getContainerElement();
-    dequeueRender(this.syncFocus);
+    dequeueRender(this.restorePanelFocus);
     root?.removeEventListener('click', this.handleMatchClick);
-    root?.ownerDocument.removeEventListener('focusin', this.handleFocusIn);
     panel
       ?.getHostElement()
       .removeEventListener('focusout', this.handlePanelBlur);
@@ -477,12 +542,17 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
       return undefined;
     }
     if (scope === 'focused') {
-      if (this.isPanelFocused()) {
+      if (this.panel != null) {
         return this.state.scope;
       }
-      return this.view.focusedEditor != null
-        ? { itemId: this.view.focusedEditor.id }
-        : undefined;
+      const { focusedEditor, items } = this.view;
+      if (focusedEditor != null) {
+        return { itemId: focusedEditor.id };
+      }
+      // A lone file has the same searchable text in either scope. A diff
+      // needs global search to include matches on its deleted side.
+      if (items.length !== 1 || items[0].item.type !== 'file') return undefined;
+      scope = { itemId: items[0].item.id };
     }
     const item = this.view.idToItem.get(scope.itemId);
     return item != null && this.view.isItemInEditMode(item)
@@ -493,28 +563,42 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
   // A panel scoped to an editor opens on that editor's selection, or the
   // word under its caret, like the standalone editor's find. Searching every
   // item opens on the text selected in a code line, when there is some.
-  private getQueryFromScope(): string {
+  private getOpeningSearch(): OpeningSearch {
     const { scope } = this.state;
     if (scope == null) {
-      return this.getSelectedLineText();
+      return this.getBrowserSelection();
     }
     const editor = this.view.getEditor(scope.itemId);
     const document = editor?.getEditState()?.document;
     if (editor == null || document == null) {
-      return '';
+      return { text: '' };
     }
-    return getSearchQueryFromSelection(
+    const { text, range } = getSearchQueryFromSelection(
       document,
       editor.getViewState().selections?.at(-1)
     );
+    if (range == null) {
+      return { text };
+    }
+    return {
+      text,
+      selection: {
+        itemId: scope.itemId,
+        side: 'additions',
+        lineNumber: range.start.line + 1,
+        startCharacter: range.start.character,
+        endCharacter: range.end.character,
+      },
+    };
   }
 
   // The text selected with the browser's own selection, when all of it sits in
   // one code line of a rendered item. Empty otherwise.
-  private getSelectedLineText(): string {
+  private getBrowserSelection(): OpeningSearch {
     const { firstIndex, lastIndex } = this.view.renderState;
     for (let index = firstIndex; index >= 0 && index <= lastIndex; index++) {
-      const shadowRoot = this.view.items[index]?.element?.shadowRoot;
+      const item = this.view.items[index];
+      const shadowRoot = item?.element?.shadowRoot;
       if (shadowRoot == null) {
         continue;
       }
@@ -534,9 +618,25 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
       range.setStart(selected.startContainer, selected.startOffset);
       range.setEnd(selected.endContainer, selected.endOffset);
       const text = range.toString();
-      return text.includes('\n') ? '' : text;
+      if (text === '' || text.includes('\n')) {
+        return { text: '' };
+      }
+      // Count the prefix across token spans in the same units as the search.
+      range.collapse(true);
+      range.setStart(line, 0);
+      const startCharacter = range.toString().length;
+      return {
+        text,
+        selection: {
+          itemId: item.item.id,
+          side: SearchHighlighter.getLineSide(line),
+          lineNumber: SearchHighlighter.getLineNumber(line),
+          startCharacter,
+          endCharacter: startCharacter + text.length,
+        },
+      };
     }
-    return '';
+    return { text: '' };
   }
 
   private resetState(): void {
@@ -545,6 +645,7 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
     dequeueRender(this.revealCurrentMatch);
     this.highlighter?.clear();
     this.forgetViewport();
+    this.openingSelection = undefined;
     this.state.scope = undefined;
     this.state.matches = [];
     this.invalidateScan();
@@ -561,15 +662,8 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
   private rememberViewport(): void {
     const { state } = this;
     if (state.originalViewport != null && this.isAtMatchViewport()) return;
-    state.originalViewport = this.getViewport();
+    state.originalViewport = this.view.captureScrollAnchor();
     state.matchViewport = undefined;
-  }
-
-  // Takes the item or line at the top of the view, or the top itself.
-  private getViewport(): CodeViewSearchViewport | undefined {
-    const { view } = this;
-    const scrollTop = view.getScrollTop();
-    return scrollTop > 0 ? view.getScrollAnchor(scrollTop) : 'top';
   }
 
   // Drops both places when find no longer has a return to make.
@@ -584,16 +678,8 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
   private recordMatchViewport(): void {
     const { state } = this;
     if (state.originalViewport != null) {
-      state.matchViewport = this.getViewport();
+      state.matchViewport = this.view.captureScrollAnchor();
     }
-  }
-
-  // Whether the view is at a remembered place.
-  private isAtViewport(viewport: CodeViewSearchViewport | undefined): boolean {
-    const { view } = this;
-    return viewport === 'top'
-      ? view.getScrollTop() <= 0
-      : viewport != null && view.isAtScrollAnchor(viewport);
   }
 
   // Whether find is scrolling to a match or the view is still where it stopped.
@@ -603,7 +689,8 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
     return (
       (pendingScrollTarget?.type === 'line' &&
         pendingScrollTarget.searchMatch === true) ||
-      this.isAtViewport(state.matchViewport)
+      (state.matchViewport != null &&
+        view.isAtScrollAnchor(state.matchViewport))
     );
   }
 
@@ -617,11 +704,7 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
       return;
     }
     const behavior = view.options.searchOptions?.scrollBehavior ?? 'instant';
-    if (originalViewport === 'top') {
-      view.requestScroll({ type: 'position', position: 0, behavior });
-    } else {
-      view.scrollToAnchor(originalViewport, behavior);
-    }
+    view.scrollToAnchor(originalViewport, behavior);
   }
 
   // Check whether the match's line is visible in the viewport below the sticky
@@ -755,8 +838,8 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
       return stickyHeaderOffset;
     }
     const panelBottom =
-      panel.getBounds().bottom -
-      root.getBoundingClientRect().top -
+      (panel.getBounds().bottom - root.getBoundingClientRect().top) /
+        getCSSZoom(root) -
       root.clientTop;
     return Math.max(stickyHeaderOffset, panelBottom);
   }
@@ -786,16 +869,17 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
     if (rect == null) {
       return undefined;
     }
-    const viewportTop = root.getBoundingClientRect().top + root.clientTop;
+    const zoom = getCSSZoom(root);
+    const viewportTop =
+      root.getBoundingClientRect().top + root.clientTop * zoom;
     this.state.currentPosition = {
       top:
-        rect.top -
-        viewportTop +
+        (rect.top - viewportTop) / zoom +
         root.scrollTop +
         view.scrollPageOffset -
         view.getItemTopOffset() -
         item.top,
-      height: rect.height,
+      height: rect.height / zoom,
     };
     return rect;
   }
@@ -808,10 +892,12 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
     if (root == null || panel == null) {
       return false;
     }
-    const viewportTop = root.getBoundingClientRect().top + root.clientTop;
+    const zoom = getCSSZoom(root);
+    const viewportTop =
+      root.getBoundingClientRect().top + root.clientTop * zoom;
     if (
-      rect.top < viewportTop + view.getStickyHeaderOffset() ||
-      rect.bottom > viewportTop + root.clientHeight
+      rect.top < viewportTop + view.getStickyHeaderOffset() * zoom ||
+      rect.bottom > viewportTop + root.clientHeight * zoom
     ) {
       return false;
     }
@@ -892,11 +978,15 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
       state.pendingNavigation = undefined;
       state.centerNavigation = false;
     }
-    // Flag the refresh before rebinding so its state report waits for the read.
+    // Rebind replacement and clear obsolete counts in the same publication.
     const needsRefresh = panel?.hasQuery() === true;
-    if (needsRefresh) this.matchesDirty = true;
-    panel?.setReplaceHandlers(this.getReplaceHandlers());
-    if (needsRefresh) view.render();
+    if (needsRefresh) {
+      this.matchesDirty = true;
+    }
+    panel?.setReplaceHandlers(this.getReplaceHandlers(), needsRefresh);
+    if (needsRefresh) {
+      view.render();
+    }
   }
 
   // Called before each find step. When the current match stands for the
@@ -975,8 +1065,7 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
         ? pendingNavigation
         : 'jump';
     const picksMatch = pending === 'jump' || pending === 'select';
-    // A replace leaves an empty match at the end of the inserted text. The
-    // next match is the first one after it.
+    // After Replace, the collapsed match marks the end of the inserted text.
     const replacementEnd =
       current != null &&
       current.itemId === scope?.itemId &&
@@ -987,12 +1076,14 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
     if (picksMatch && scan != null) {
       if (replacementEnd != null) {
         const position = this.getItemPosition(replacementEnd.itemId);
+        // A later batch may contain a match after the replacement.
         if (position != null && !scan.isItemPending(position)) {
-          jumpTarget = scan.getFirstMatchAtOrAfter(
-            position,
-            replacementEnd.lineNumber,
-            replacementEnd.endCharacter
-          );
+          jumpTarget =
+            scan.getFirstMatchAtOrAfter(
+              position,
+              replacementEnd.lineNumber,
+              replacementEnd.endCharacter
+            ) ?? matches[0];
         }
       } else {
         jumpTarget = this.getStartingMatch(scan);
@@ -1066,7 +1157,7 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
     if (this.state.pendingHorizontalReveal) {
       const range = this.highlighter?.currentMatchRange;
       this.state.pendingHorizontalReveal =
-        range == null || !revealMatchHorizontally(range);
+        range == null || !revealHorizontally(range);
     }
   };
 
@@ -1269,14 +1360,37 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
     };
   }
 
-  // The first fully visible match, then the first below, then the first in
-  // the first item that has any.
+  // Wait for the selected item before falling back to the first fully
+  // visible match, the first below, or the first in document order.
   private getStartingMatch(
     scan: CodeViewSearchScan
   ): CodeViewSearchMatch | undefined {
-    const { state, view } = this;
+    const { state, view, openingSelection: selected } = this;
     const { idToItem } = view;
     const { scope } = state;
+    if (selected != null) {
+      const position = this.getItemPosition(selected.itemId);
+      if (position != null && scan.isItemPending(position)) {
+        return undefined;
+      }
+      this.openingSelection = undefined;
+      const match =
+        position != null
+          ? scan.getFirstMatchAtOrAfter(
+              position,
+              selected.lineNumber,
+              selected.startCharacter,
+              selected.side
+            )
+          : undefined;
+      if (
+        match?.lineNumber === selected.lineNumber &&
+        match.startCharacter === selected.startCharacter &&
+        match.endCharacter === selected.endCharacter
+      ) {
+        return match;
+      }
+    }
     const anchor = view.getScrollAnchor(view.getScrollTop());
     const anchoredItem = anchor != null ? idToItem.get(anchor.id) : undefined;
     const scopedItem = scope != null ? idToItem.get(scope.itemId) : undefined;
@@ -1371,11 +1485,13 @@ export class CodeViewSearchManager<LAnnotation, Caret> {
 
 // Keeps a remembered place attached to its item when its id changes.
 function renameViewport(
-  viewport: CodeViewSearchViewport | undefined,
+  viewport: ScrollAnchor | undefined,
   oldId: string,
   newId: string
-): CodeViewSearchViewport | undefined {
-  return viewport != null && viewport !== 'top' && viewport.id === oldId
+): ScrollAnchor | undefined {
+  return viewport != null &&
+    viewport.type !== 'position' &&
+    viewport.id === oldId
     ? { ...viewport, id: newId }
     : viewport;
 }
@@ -1395,9 +1511,9 @@ function getClickedCodeRow(event: MouseEvent): HTMLElement | undefined {
 }
 
 // The code line row a node sits in, if any.
-function getCodeLineElement(node: Node): Element | undefined {
+function getCodeLineElement(node: Node): HTMLElement | undefined {
   const element = node instanceof Element ? node : node.parentElement;
-  return element?.closest('[data-line]') ?? undefined;
+  return element?.closest<HTMLElement>('[data-line]') ?? undefined;
 }
 
 function hasSearchIndexOptionChanged<LAnnotation, Caret>(

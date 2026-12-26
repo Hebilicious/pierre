@@ -34,6 +34,7 @@ import type {
   EditorType,
 } from '../src/editor/types';
 import { disposeHighlighter } from '../src/highlighter/shared_highlighter';
+import { type SearchSession, useSearchState } from '../src/react';
 import {
   CodeView,
   type CodeViewHandle,
@@ -302,6 +303,12 @@ function installReactActEnvironment(): () => void {
 
 function installCodeViewDom() {
   const dom = installDom();
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+    configurable: true,
+    get: function (this: HTMLElement) {
+      return this.style.height === '800px' ? 800 : 0;
+    },
+  });
   const getBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
   Object.defineProperty(HTMLElement.prototype, 'getBoundingClientRect', {
     configurable: true,
@@ -335,6 +342,54 @@ function withProvider(
 }
 
 describe('React CodeView options', () => {
+  test('the handle can cancel startup restoration before controlled items arrive', async () => {
+    const { cleanup } = installCodeViewDom();
+    const cleanupActEnvironment = installReactActEnvironment();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const ref = createRef<CodeViewHandle<undefined, undefined>>();
+    const root = createReactRoot(container);
+    const initialScroll = {
+      type: 'item' as const,
+      id: 'late',
+      viewportOffset: 40,
+    };
+    const render = (items: CodeViewItem<undefined>[]) =>
+      renderRoot(
+        root,
+        createCodeViewElement({
+          ref,
+          items,
+          options: { ...CODE_VIEW_OPTIONS, initialScroll },
+        })
+      );
+    try {
+      await render([]);
+      expect(ref.current?.getInstance()?.options.initialScroll).toEqual(
+        initialScroll
+      );
+      ref.current?.cancelScroll();
+      await render([
+        makeFileItem('first', { lineCount: 200 }),
+        makeFileItem('late'),
+      ]);
+      expect(ref.current?.captureScrollAnchor()).toEqual({
+        type: 'position',
+        position: 0,
+      });
+      act(() =>
+        ref.current?.scrollToAnchor(
+          { type: 'position', position: 0 },
+          'instant'
+        )
+      );
+    } finally {
+      await unmountRoot(root);
+      cleanupActEnvironment();
+      cleanup();
+    }
+  });
+
   test('forwards searchOptions changes to the instance without re-applying equal values', async () => {
     const { cleanup } = installCodeViewDom();
     const cleanupActEnvironment = installReactActEnvironment();
@@ -1202,4 +1257,127 @@ describe('React CodeView selection', () => {
       cleanup();
     }
   });
+});
+
+test('React controls mount into the open session and recompute selectors with props', async () => {
+  const { cleanup } = installCodeViewDom();
+  const cleanupActEnvironment = installReactActEnvironment();
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const handle = createRef<CodeViewHandle<undefined, undefined>>();
+  const root = createReactRoot(container);
+  const items: CodeViewItem<undefined>[] = [
+    { id: 'a', type: 'file', file: { name: 'a.txt', contents: 'foo foo bar' } },
+    {
+      id: 'b',
+      type: 'file',
+      file: { name: 'b.txt', contents: ('x'.repeat(80) + '\n').repeat(4000) },
+    },
+  ];
+  const values: { count: number }[] = [];
+  let session!: SearchSession;
+
+  function FullState({ search }: { search: SearchSession }) {
+    const state = useSearchState(search);
+    expect(state).toBe(search.getSnapshot());
+    return createElement(
+      'span',
+      { 'data-full-state': '' },
+      state.text + '/' + state.replaceText
+    );
+  }
+
+  function Counter({
+    search,
+    factor,
+  }: {
+    search: SearchSession;
+    factor: number;
+  }) {
+    const value = useSearchState(
+      search,
+      (s) => ({ count: s.matchCount * factor }),
+      (a, b) => a.count === b.count
+    );
+    values.push(value);
+    return createElement('output', null, value.count);
+  }
+  const render = (factor?: number) =>
+    createCodeViewElement({
+      items,
+      ref: handle,
+      renderSearchPanel(search, inputRef) {
+        session = search;
+        return createElement(
+          'div',
+          null,
+          createElement('input', {
+            ref: (input: HTMLInputElement | null) => {
+              // React loads before JSDOM and selects its legacy input event shim.
+              if (input != null)
+                Object.assign(input, { attachEvent() {}, detachEvent() {} });
+              inputRef(input);
+            },
+            defaultValue: search.getSnapshot().text,
+          }),
+          createElement(FullState, { search }),
+          factor != null && createElement(Counter, { search, factor })
+        );
+      },
+    });
+  try {
+    await renderRoot(root, render());
+    act(() => handle.current!.openSearch({ query: 'foo' }));
+    const input = container.querySelector('input')!;
+    const slot = handle.current!.getInstance()!.getSlotSnapshot({
+      hasHeaderRenderers: false,
+      hasGutterRenderer: false,
+      hasAnnotationRenderer: false,
+      hasSearchPanelRenderer: true,
+      onSnapshotChange() {},
+    })?.searchPanel;
+    expect(slot?.search).toBe(session);
+    expect(slot?.element.contains(input)).toBe(true);
+    expect(document.activeElement).toBe(input);
+    input.setSelectionRange(1, 1);
+    let ticks = 0;
+    const clock = spyOn(performance, 'now').mockImplementation(
+      () => (ticks += 2)
+    );
+    try {
+      act(() => session.setState({ text: 'foo' }));
+      act(() => root.render(render(1)));
+      expect(session.getSnapshot().searching).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(values[0]?.count).toBe(2);
+    const renders = values.length;
+    const label = container.querySelector('[data-full-state]')!;
+    expect(label.textContent).toBe('foo/');
+    act(() => session.setState({ replaceText: 'x' }));
+    expect(label.textContent).toBe('foo/x');
+    await act(async () => {
+      await waitFor(() => !session.getSnapshot().searching);
+    });
+    expect(values).toHaveLength(renders);
+    await renderRoot(root, render(1));
+    expect(values.at(-1)).toBe(values[0]);
+    await renderRoot(root, render(3));
+    expect(container.querySelector('output')?.textContent).toBe('6');
+    act(() => session.setState({ text: 'bar' }));
+    expect(container.querySelector('output')?.textContent).toBe('3');
+    expect(input.selectionStart).toBe(1);
+    const old = session;
+    act(() => session.close());
+    expect(input.isConnected).toBe(false);
+    act(() => handle.current!.openSearch({ query: '' }));
+    expect(session).not.toBe(old);
+    old.close();
+    expect(container.querySelector('output')?.textContent).toBe('0');
+  } finally {
+    await unmountRoot(root);
+    cleanupActEnvironment();
+    cleanup();
+  }
 });

@@ -1,5 +1,5 @@
 /** @jsxImportSource preact */
-import { Fragment } from 'preact';
+import { Component, Fragment } from 'preact';
 import type { JSX } from 'preact';
 import {
   useCallback,
@@ -11,12 +11,13 @@ import {
 } from 'preact/hooks';
 
 import { Icon } from '../components/Icon';
-import { MiddleTruncate, Truncate } from '../components/OverflowText';
+import { MiddleTruncate } from '../components/OverflowText';
 import {
   CONTEXT_MENU_SLOT_NAME,
   CONTEXT_MENU_TRIGGER_TYPE,
   HEADER_SLOT_NAME,
 } from '../constants';
+import type { RemappedIcon } from '../iconConfig';
 import {
   FILE_TREE_RENAME_VIEW,
   FileTreeController,
@@ -28,6 +29,7 @@ import type {
 import {
   computeFileTreeLayout,
   computeStickyRows,
+  type FileTreeLayoutRange,
   type FileTreeLayoutSnapshot,
   type FileTreeLayoutStickyRow,
 } from '../model/layout';
@@ -72,6 +74,18 @@ import {
   computeFileTreeRowClickPlan,
   type FileTreeRowClickMode,
 } from './rowClickPlan';
+import {
+  MAX_SPACER_HEIGHT,
+  setTreeScrollTop,
+  syncScrollSpace,
+  treeScrollTop,
+} from './scrollSpace';
+
+// Preserve spaces in labels without letting line breaks create extra rows.
+// Accessible names, path keys and rename values still use the original text.
+function singleLineName(name: string): string {
+  return name.replace(/\r\n?|\n/g, ' ');
+}
 
 function formatFlattenedSegments(
   row: FileTreeVisibleRow,
@@ -85,29 +99,29 @@ function formatFlattenedSegments(
   }
 
   return (
-    <span data-item-flattened-subitems>
-      {segments.map((segment, index) => {
-        const isLast = index === segments.length - 1;
-        return (
-          <Fragment key={segment.path}>
-            <span
-              data-item-flattened-subitem={segment.path}
-              data-item-flattened-subitem-drag-target={
-                dragTargetFlattenedSegmentPath === segment.path
-                  ? 'true'
-                  : undefined
-              }
-            >
-              {isLast && renameInput != null ? (
-                renameInput
-              ) : (
-                <Truncate>{segment.name}</Truncate>
-              )}
-            </span>
-            {index < segments.length - 1 ? ' / ' : ''}
-          </Fragment>
-        );
-      })}
+    <span data-item-flattened-path>
+      <span data-item-flattened-subitems>
+        {segments.map((segment, index) => {
+          const isLast = index === segments.length - 1;
+          return (
+            <Fragment key={segment.path}>
+              <span
+                data-item-flattened-subitem={segment.path}
+                data-item-flattened-subitem-drag-target={
+                  dragTargetFlattenedSegmentPath === segment.path
+                    ? 'true'
+                    : undefined
+                }
+              >
+                {isLast && renameInput != null
+                  ? renameInput
+                  : singleLineName(segment.name)}
+              </span>
+              {isLast ? null : '/'}
+            </Fragment>
+          );
+        })}
+      </span>
     </span>
   );
 }
@@ -119,16 +133,73 @@ function getFileTreeRowPath(row: FileTreeVisibleRow): string {
     : row.path;
 }
 
+// Browsers insert spaces between flex items when deriving an accessible
+// name. Name the row once so changing the truncation layout can't introduce
+// spaces inside a filename or around a path separator.
 function getFileTreeRowAriaLabel(row: FileTreeVisibleRow): string {
   const flattenedSegments = row.flattenedSegments;
   if (flattenedSegments == null || flattenedSegments.length === 0) {
     return row.name;
   }
 
-  return flattenedSegments.map((segment) => segment.name).join(' / ');
+  return flattenedSegments.map((segment) => segment.name).join('/');
+}
+
+// Text a screen reader should hear for a row decoration. A row's `aria-label`
+// replaces its contents as the accessible name, so decorations are otherwise
+// never announced. Prefers the decoration's `title` (the tooltip sighted users
+// see) and falls back to its visible `text`. Icon-only decorations without a
+// title have nothing meaningful to announce.
+function getRowDecorationAccessibleText(
+  decoration: FileTreeRowDecoration | null
+): string | null {
+  if (decoration == null) {
+    return null;
+  }
+
+  const title = decoration.title?.trim() ?? '';
+  if (title !== '') {
+    return title;
+  }
+
+  if ('text' in decoration) {
+    const text = decoration.text.trim();
+    return text === '' ? null : text;
+  }
+
+  return null;
+}
+
+// Accessible name for a tree row: the row's name followed by its custom
+// decoration and built-in git status, e.g. "index.ts, Git status: modified".
+function getFileTreeRowAccessibleName(
+  row: FileTreeVisibleRow,
+  customDecoration: FileTreeRowDecoration | null,
+  gitStatus: GitStatus | null,
+  containsGitChange: boolean,
+  labels: FileTreeLabels
+): string {
+  let name = getFileTreeRowAriaLabel(row);
+  const loadLabel = getLoadLabel(row, labels);
+  if (loadLabel) name += `, ${loadLabel}`;
+  const decoration = getRowDecorationAccessibleText(customDecoration);
+  if (decoration != null) name += `, ${decoration}`;
+
+  if (gitStatus != null) {
+    const title = labels.gitStatusTitles[gitStatus];
+    if (title !== '') name += `, ${title}`;
+  }
+
+  // An ignored folder has no status letter to take precedence over the dot.
+  if (containsGitChange && (gitStatus == null || gitStatus === 'ignored')) {
+    if (labels.containsGitStatusTitle !== '')
+      name += `, ${labels.containsGitStatusTitle}`;
+  }
+  return name;
 }
 
 type FileTreeViewLayoutState = {
+  scrollOrigin?: number;
   snapshot: FileTreeLayoutSnapshot<FileTreeVisibleRow>;
   // Rows rendered inside the sticky overlay. Usually equal to
   // `snapshot.sticky.rows`, but at scrollTop=0 we keep this populated with
@@ -142,6 +213,54 @@ type FileTreeViewLayoutState = {
   overlayHeight: number;
   visibleRows: readonly FileTreeVisibleRow[];
 };
+
+// Native scrolling moves the window between row boundaries. Render only
+// when the mounted range, a visible edge, or a pinned folder changes.
+function hasSameScrollLayout(
+  previous: FileTreeLayoutSnapshot<FileTreeVisibleRow>,
+  next: FileTreeLayoutSnapshot<FileTreeVisibleRow>
+): boolean {
+  return (
+    previous.window.startIndex === next.window.startIndex &&
+    previous.window.endIndex === next.window.endIndex &&
+    previous.visible.startIndex === next.visible.startIndex &&
+    previous.visible.endIndex === next.visible.endIndex &&
+    (previous.physical.scrollTop === 0) === (next.physical.scrollTop === 0) &&
+    previous.sticky.rows.length === next.sticky.rows.length &&
+    previous.sticky.rows.every(({ row, top }, index) => {
+      const candidate = next.sticky.rows[index];
+      return candidate?.row.index === row.index && candidate.top === top;
+    })
+  );
+}
+
+// Recycle buttons in place when retaining the overlap would still replace
+// at least half the rows. Use the smaller window so resizing alone doesn't
+// reassign buttons when one range contains the other.
+function shouldRecycleWindow(
+  previous: { start: number; end: number },
+  next: FileTreeLayoutRange
+): boolean {
+  if (previous.start < 0 || next.startIndex < 0) return false;
+
+  const overlap =
+    Math.min(previous.end, next.endIndex) -
+    Math.max(previous.start, next.startIndex) +
+    1;
+  const smallerWindow = Math.min(
+    previous.end - previous.start + 1,
+    next.endIndex - next.startIndex + 1
+  );
+  return overlap * 2 <= smallerWindow;
+}
+
+function getEventRowButton(
+  target: EventTarget | null
+): HTMLButtonElement | null {
+  return target instanceof window.Element
+    ? target.closest<HTMLButtonElement>('button[data-type="item"]')
+    : null;
+}
 
 function computeStickyRowsFromCandidates(
   candidates: readonly FileTreeStickyRowCandidate[],
@@ -175,6 +294,8 @@ function computeStickyRowsFromCandidates(
 // the controller. That keeps scroll work O(window) instead of O(total rows).
 function computeFileTreeViewLayoutState({
   controller,
+  scrollRows,
+  keepFlowPath,
   itemHeight,
   overscan,
   scrollTop,
@@ -182,6 +303,8 @@ function computeFileTreeViewLayoutState({
   viewportHeight,
 }: {
   controller: FileTreeController;
+  scrollRows?: number;
+  keepFlowPath?: string;
   itemHeight: number;
   overscan: number;
   scrollTop: number;
@@ -190,18 +313,28 @@ function computeFileTreeViewLayoutState({
 }): FileTreeViewLayoutState {
   const visibleCount = controller.getVisibleCount();
   const stickyCandidates =
-    stickyFolders && visibleCount > 0
+    stickyFolders && visibleCount > 0 && scrollTop < visibleCount * itemHeight
       ? controller.getStickyRowCandidates(scrollTop, itemHeight)
       : [];
   const visibleRows =
     stickyCandidates == null && stickyFolders && visibleCount > 0
       ? controller.getVisibleRows(0, visibleCount - 1)
       : [];
+  // Keep the pressed folder in flow. Ancestors can stay pinned without
+  // replacing the activated button with the new sticky copy of that path.
+  const pressedIndex =
+    keepFlowPath == null
+      ? -1
+      : (stickyCandidates?.findIndex(
+          ({ row }) => getFileTreeRowPath(row) === keepFlowPath
+        ) ?? -1);
   const stickyRows =
     stickyCandidates == null
       ? undefined
       : computeStickyRowsFromCandidates(
-          stickyCandidates,
+          pressedIndex < 0
+            ? stickyCandidates
+            : stickyCandidates.slice(0, pressedIndex),
           scrollTop,
           itemHeight,
           visibleCount
@@ -211,7 +344,7 @@ function computeFileTreeViewLayoutState({
     overscan,
     scrollTop,
     stickyRows,
-    totalRowCount: visibleCount,
+    totalRowCount: scrollRows ?? visibleCount,
     viewportHeight,
   });
 
@@ -365,14 +498,14 @@ function createDragPreviewElement(sourceElement: HTMLElement): HTMLElement {
     pointerEvents: 'none',
     position: 'fixed',
     top: '0px',
+    translate: 'none',
     willChange: 'transform',
     zIndex: '10000',
   });
   return preview;
 }
 
-// Safari mis-renders detached custom drag images, so keep its pointer drags on
-// the native preview path that the legacy tree already used successfully.
+// Keep Safari’s native drag preview because detached custom images render incorrectly.
 function shouldUseCustomPointerDragImage(): boolean {
   return navigator.vendor !== 'Apple Computer, Inc.';
 }
@@ -410,14 +543,12 @@ function getBuiltInGitStatusDecoration(
 ): FileTreeRowDecoration | null {
   if (gitStatus != null) {
     const label = GIT_STATUS_LABEL[gitStatus];
-    if (label == null) {
-      return null;
+    if (label != null) {
+      return {
+        text: label,
+        title: labels.gitStatusTitles[gitStatus],
+      };
     }
-
-    return {
-      text: label,
-      title: labels.gitStatusTitles[gitStatus],
-    };
   }
 
   if (containsGitChange) {
@@ -430,18 +561,23 @@ function getBuiltInGitStatusDecoration(
   return null;
 }
 
+// Walk canonical parents because flattening omits intermediate directories
+// from the visible row's ancestor list. Stop at the first cached parent.
 function getInheritedIgnoredGitStatus(
-  ancestorPaths: readonly string[],
+  path: string,
   ignoredDirectoryPaths: ReadonlySet<string> | undefined,
-  ignoredInheritanceCache: Map<string, boolean>
+  ignoredInheritanceCache: Map<string, boolean> | undefined
 ): GitStatus | null {
-  if (ignoredDirectoryPaths == null || ignoredDirectoryPaths.size === 0) {
+  if (ignoredDirectoryPaths == null || ignoredInheritanceCache == null) {
     return null;
   }
 
   const visitedAncestors: string[] = [];
-  for (let index = ancestorPaths.length - 1; index >= 0; index -= 1) {
-    const ancestorPath = ancestorPaths[index];
+  let end = path.endsWith('/') ? path.length - 1 : path.length;
+  while (end > 0) {
+    end = path.lastIndexOf('/', end - 1);
+    if (end < 0) break;
+    const ancestorPath = path.slice(0, end + 1);
     const cached = ignoredInheritanceCache.get(ancestorPath);
     if (cached != null) {
       for (const visitedAncestor of visitedAncestors) {
@@ -490,19 +626,17 @@ function isSearchOpenSeedKey(event: KeyboardEvent): boolean {
   );
 }
 
-// Reads the live scroll element's border-box height when an exact viewport
-// height is required. `clientHeight` rounds fractional CSS pixels, which
-// misaligns sticky virtualization in layouts where a slotted header leaves a
-// half-pixel scrollport.
-
+// Keep the path inside the quoted CSS string and prevent </style> in SSR HTML.
+// The space terminates each hex escape even if the next character is a hex digit.
 function getFileTreeGuideStyleText(focusedParentPath: string | null): string {
   if (focusedParentPath == null) {
     return '';
   }
 
-  const escapedPath = focusedParentPath
-    .replaceAll('\\', '\\\\')
-    .replaceAll('"', '\\"');
+  const escapedPath = focusedParentPath.replace(
+    /["\\\n\r\f<]/g,
+    (character) => `\\${character.charCodeAt(0).toString(16)} `
+  );
   return `[data-item-section="spacing-item"][data-ancestor-path="${escapedPath}"] { opacity: 1; }`;
 }
 
@@ -774,6 +908,26 @@ function isBuiltInDecorationIconName(name: string): name is SVGSpriteNames {
   );
 }
 
+// Both decoration variants honor remapped built-in symbols. Per-row dimensions
+// take precedence over dimensions supplied by the tree's icon configuration.
+function renderDecorationIcon(
+  icon: RemappedIcon,
+  resolveIcon: ReturnType<typeof createFileTreeIconResolver>['resolveIcon']
+): JSX.Element {
+  if (typeof icon === 'string') {
+    return isBuiltInDecorationIconName(icon) ? (
+      <Icon {...resolveIcon(icon)} />
+    ) : (
+      <Icon name={icon} />
+    );
+  }
+  if (!isBuiltInDecorationIconName(icon.name)) {
+    return <Icon {...icon} />;
+  }
+  const { name, ...overrides } = icon;
+  return <Icon {...resolveIcon(name)} {...overrides} />;
+}
+
 function renderRowDecoration(
   decoration: FileTreeRowDecoration | null,
   resolveIcon: ReturnType<typeof createFileTreeIconResolver>['resolveIcon']
@@ -783,35 +937,34 @@ function renderRowDecoration(
   }
 
   if ('text' in decoration) {
-    if (decoration.parts != null) {
-      return (
-        <span title={decoration.title}>
-          {decoration.parts.map((part, index) => (
-            <span key={index} style={{ color: part.color }}>
-              {part.text}
-            </span>
-          ))}
-        </span>
-      );
+    const { leadingIcon, parts, text, title } = decoration;
+    if (leadingIcon == null && parts == null) {
+      return <span title={title}>{text}</span>;
     }
-    return <span title={decoration.title}>{decoration.text}</span>;
+    // Avoid exposing the visual counts separately when the row's accessible
+    // name already includes a summary. Keep unlabeled parts available.
+    return (
+      <span
+        title={title}
+        aria-hidden={
+          getRowDecorationAccessibleText(decoration) != null || undefined
+        }
+      >
+        {leadingIcon != null && renderDecorationIcon(leadingIcon, resolveIcon)}
+        {parts == null
+          ? text
+          : parts.map((part, index) => (
+              <span key={index} style={{ color: part.color }}>
+                {part.text}
+              </span>
+            ))}
+      </span>
+    );
   }
 
-  const icon =
-    typeof decoration.icon === 'string'
-      ? isBuiltInDecorationIconName(decoration.icon)
-        ? resolveIcon(decoration.icon)
-        : { name: decoration.icon }
-      : isBuiltInDecorationIconName(decoration.icon.name)
-        ? (() => {
-            const resolvedIcon = resolveIcon(decoration.icon.name);
-            const { name: _ignoredName, ...iconOverrides } = decoration.icon;
-            return { ...resolvedIcon, ...iconOverrides };
-          })()
-        : decoration.icon;
   return (
     <span title={decoration.title}>
-      <Icon {...icon} />
+      {renderDecorationIcon(decoration.icon, resolveIcon)}
     </span>
   );
 }
@@ -835,6 +988,15 @@ function focusFirstMenuElement(menuElement: HTMLElement | null): void {
   focusElement(focusable ?? menuElement);
 }
 
+function getLoadLabel(
+  row: FileTreeVisibleRow,
+  labels: FileTreeLabels
+): string | undefined {
+  if (row.loadState === 'loading') return labels.folderLoading;
+  if (row.loadState === 'error') return labels.folderLoadError;
+  return undefined;
+}
+
 function renderFileTreeRowContent(
   row: FileTreeVisibleRow,
   resolveIcon: ReturnType<typeof createFileTreeIconResolver>['resolveIcon'],
@@ -843,18 +1005,22 @@ function renderFileTreeRowContent(
     customDecoration = null,
     decorationLaneEnabled = false,
     dragTargetFlattenedSegmentPath = null,
+    nameTruncationPriority,
     gitDecoration = null,
     gitLaneActive = false,
     renameInput = null,
+    loadLabel,
     showDecorativeActionAffordance = false,
   }: {
     actionLaneEnabled?: boolean;
     customDecoration?: FileTreeRowDecoration | null;
     decorationLaneEnabled?: boolean;
     dragTargetFlattenedSegmentPath?: string | null;
+    nameTruncationPriority?: FileTreeViewProps['nameTruncationPriority'];
     gitDecoration?: FileTreeRowDecoration | null;
     gitLaneActive?: boolean;
     renameInput?: JSX.Element | null;
+    loadLabel?: string;
     showDecorativeActionAffordance?: boolean;
   } = {}
 ): JSX.Element {
@@ -864,7 +1030,7 @@ function renderFileTreeRowContent(
     <Fragment>
       {row.depth > 0 ? (
         <div data-item-section="spacing">
-          {Array.from({ length: row.depth }).map((_, index) => (
+          {Array.from({ length: row.depth }, (_, index) => (
             <div
               key={index}
               data-item-section="spacing-item"
@@ -875,7 +1041,13 @@ function renderFileTreeRowContent(
       ) : null}
       <div data-item-section="icon">
         {row.kind === 'directory' ? (
-          <Icon {...resolveIcon('file-tree-icon-chevron')} />
+          <Icon
+            {...resolveIcon(
+              'file-tree-icon-chevron',
+              targetPath,
+              row.isExpanded
+            )}
+          />
         ) : (
           <Icon {...resolveIcon('file-tree-icon-file', targetPath)} />
         )}
@@ -888,18 +1060,25 @@ function renderFileTreeRowContent(
               dragTargetFlattenedSegmentPath
             )
           : (renameInput ?? (
-              <MiddleTruncate minimumLength={5} split="extension">
-                {row.name}
+              <MiddleTruncate
+                minimumLength={5}
+                split="extension"
+                priority={nameTruncationPriority}
+              >
+                {singleLineName(row.name)}
               </MiddleTruncate>
             ))}
+        {loadLabel && renameInput == null && (
+          <span data-item-section="load-label">{loadLabel}</span>
+        )}
+        {decorationLaneEnabled ? (
+          <div data-item-section="decoration">
+            {customDecoration != null
+              ? renderRowDecoration(customDecoration, resolveIcon)
+              : null}
+          </div>
+        ) : null}
       </div>
-      {decorationLaneEnabled ? (
-        <div data-item-section="decoration">
-          {customDecoration != null
-            ? renderRowDecoration(customDecoration, resolveIcon)
-            : null}
-        </div>
-      ) : null}
       {gitLaneActive ? (
         <div data-item-section="git">
           {renderRowDecoration(gitDecoration, resolveIcon)}
@@ -919,6 +1098,9 @@ function renderFileTreeRowContent(
 }
 
 type FileTreeRenderedRowMode = FileTreeRowClickMode;
+type RowPress = number | 'Space' | 'keyboard-click';
+// Only Space needs its original keydown to tell whether keyup can produce a click.
+type RowPresses = Map<RowPress, KeyboardEvent | null>;
 
 // A frame captures everything that is constant across all rows in a single
 // render pass: the controller, feature flags, handlers, and ref registrars.
@@ -927,6 +1109,15 @@ type FileTreeRenderedRowMode = FileTreeRowClickMode;
 // flow paths can share the same logical invariants by passing in a frame
 // with a different `registerButton` target.
 type FileTreeRenderRowFrame = {
+  preserveScrollOnPointerFocus: boolean;
+  canReuseRows: boolean;
+  getRowAttributes: FileTreeViewProps['getRowAttributes'];
+  nameTruncationPriority: FileTreeViewProps['nameTruncationPriority'];
+  slots: Map<
+    number,
+    { element: HTMLElement; key: string | number; path: string }
+  >;
+  isPressed?: (element: HTMLElement) => boolean;
   controller: FileTreeController;
   renameView: ReturnType<FileTreeController[typeof FILE_TREE_RENAME_VIEW]>;
   visualFocusPath: string | null;
@@ -950,7 +1141,7 @@ type FileTreeRenderRowFrame = {
   itemHeight: number;
   gitStatusByPath: ReadonlyMap<string, GitStatus> | undefined;
   ignoredGitDirectories: ReadonlySet<string> | undefined;
-  ignoredInheritanceCache: Map<string, boolean>;
+  ignoredInheritanceCache: Map<string, boolean> | undefined;
   directoriesWithGitChanges: ReadonlySet<string> | undefined;
   gitLaneActive: boolean;
   labels: FileTreeLabels;
@@ -995,7 +1186,8 @@ function renderStyledRow(
   frame: FileTreeRenderRowFrame,
   row: FileTreeVisibleRow,
   key: string | number,
-  options: FileTreeRenderRowOptions = {}
+  options: FileTreeRenderRowOptions = {},
+  input: Pick<FileTreeRenderRowFrame, 'onKeyDown' | 'onRowClick'> = frame
 ): JSX.Element {
   const {
     controller,
@@ -1027,17 +1219,27 @@ function renderStyledRow(
     resolveIcon,
     renderDecorationForRow,
     openContextMenuForRow,
-    onRowClick,
-    onKeyDown,
   } = frame;
+  const { onKeyDown, onRowClick } = input;
   const targetPath = getFileTreeRowPath(row);
+  // A mutation or scroll can give this slot to a different path before click.
+  // Replace the pressed button so the browser cannot activate the new item.
+  const slot = typeof key === 'number' ? frame.slots.get(key) : undefined;
+  let elementKey = slot?.key ?? key;
+  if (
+    slot != null &&
+    slot.path !== targetPath &&
+    frame.isPressed?.(slot.element) === true
+  ) {
+    elementKey = elementKey === key ? `pressed:${key}` : key;
+  }
   const { isParked = false, mode = 'flow', style } = options;
   const isSticky = mode === 'sticky';
   const ownGitStatus = gitStatusByPath?.get(targetPath) ?? null;
   const effectiveGitStatus =
     ownGitStatus ??
     getInheritedIgnoredGitStatus(
-      row.ancestorPaths,
+      targetPath,
       ignoredGitDirectories,
       ignoredInheritanceCache
     );
@@ -1075,6 +1277,8 @@ function renderStyledRow(
       />
     );
   const rowContent = renderFileTreeRowContent(row, resolveIcon, {
+    loadLabel: getLoadLabel(row, labels),
+    nameTruncationPriority: frame.nameTruncationPriority,
     actionLaneEnabled,
     customDecoration,
     decorationLaneEnabled,
@@ -1085,10 +1289,17 @@ function renderStyledRow(
     showDecorativeActionAffordance,
   });
   const attributeProps = computeFileTreeRowElementAttributes({
-    ariaLabel: getFileTreeRowAriaLabel(row),
+    ariaLabel: getFileTreeRowAccessibleName(
+      row,
+      customDecoration,
+      effectiveGitStatus,
+      containsGitChange,
+      labels
+    ),
     domId: row.isFocused
       ? getFileTreeFocusedRowDomId(instanceId, targetPath, isParked)
       : undefined,
+    extraAttributes: frame.getRowAttributes?.(row),
     extraStyle: style,
     features: {
       actionLaneEnabled,
@@ -1119,7 +1330,6 @@ function renderStyledRow(
   });
   const commonProps = {
     ...attributeProps,
-    key,
     onContextMenu:
       contextMenuEnabled || dragAndDropEnabled
         ? (event: MouseEvent) => {
@@ -1153,17 +1363,29 @@ function renderStyledRow(
       : undefined,
     onKeyDown: !isSticky ? onKeyDown : undefined,
     ref: (element: HTMLElement | null) => {
+      if (typeof key === 'number') {
+        if (element == null) {
+          frame.slots.delete(key);
+        } else {
+          frame.slots.set(key, { element, key: elementKey, path: targetPath });
+        }
+      }
       registerButton(targetPath, element);
     },
   } as const;
   const rendersAsStaticContainer = !isSticky && isRenamingRow;
 
   if (rendersAsStaticContainer) {
-    return <div {...commonProps}>{rowContent}</div>;
+    return (
+      <div key={elementKey} {...commonProps}>
+        {rowContent}
+      </div>
+    );
   }
 
   return (
     <button
+      key={elementKey}
       {...commonProps}
       type="button"
       draggable={dragAndDropEnabled && !isParked}
@@ -1183,6 +1405,9 @@ function renderStyledRow(
 
         if (controller.isSearchOpen()) {
           event.preventDefault();
+        } else if (frame.preserveScrollOnPointerFocus && event.button === 0) {
+          event.preventDefault();
+          event.currentTarget.focus({ preventScroll: true });
         }
       }}
       onTouchStart={
@@ -1201,50 +1426,206 @@ function renderStyledRow(
   );
 }
 
-function renderRangeChildren(
-  frame: FileTreeRenderRowFrame,
-  range: { start: number; end: number },
-  hiddenRowPaths: ReadonlySet<string>
-): JSX.Element[] {
-  if (range.end < range.start) {
-    return [];
+// Keep the overlapping slice by identity so only incoming rows need a store
+// lookup and a render. Keep sticky rows in the slice until after this step
+// so the array indices always correspond to the controller's visible order.
+function getWindowRows(
+  controller: FileTreeController,
+  { start, end }: { start: number; end: number },
+  previous: readonly FileTreeVisibleRow[]
+): readonly FileTreeVisibleRow[] {
+  const first = previous[0];
+  const last = previous.at(-1);
+  if (
+    first == null ||
+    last == null ||
+    end < first.index ||
+    start > last.index
+  ) {
+    return controller.getVisibleRows(start, end);
   }
+  if (start === first.index && end === last.index) return previous;
 
-  // Reuse DOM nodes by viewport slot instead of item identity so rebasing the
-  // overscanned window does not make still-visible rows jump to a new slot.
-  // That keeps sticky virtualization Safari-friendly while avoiding large
-  // layout shifts during scroll in browsers that track CLS inside scrollers.
-  // Range-fetch the window slice directly so we stay O(window) per scroll
-  // even when the layout state is not carrying the full visible-row array.
-  return frame.controller
-    .getVisibleRows(range.start, range.end)
-    .filter((row) => !hiddenRowPaths.has(getFileTreeRowPath(row)))
-    .map((row, slotIndex) =>
-      renderStyledRow(frame, row, range.start + slotIndex)
-    );
+  const overlapStart = Math.max(start, first.index);
+  const overlapEnd = Math.min(end, last.index);
+  return [
+    ...controller.getVisibleRows(start, overlapStart - 1),
+    ...previous.slice(overlapStart - first.index, overlapEnd - first.index + 1),
+    ...controller.getVisibleRows(overlapEnd + 1, end),
+  ];
 }
 
-export function FileTreeView({
-  composition,
-  controller,
-  gitStatusByPath,
-  ignoredGitDirectories,
-  directoriesWithGitChanges,
-  icons,
-  instanceId,
-  itemHeight = FILE_TREE_DEFAULT_ITEM_HEIGHT,
-  labels = DEFAULT_FILE_TREE_LABELS,
-  overscan = FILE_TREE_DEFAULT_OVERSCAN,
-  renamingEnabled = false,
-  renderRowDecoration,
-  searchBlurBehavior = 'close',
-  searchEnabled = false,
-  searchFakeFocus = false,
-  slotHost,
-  stickyFolders = false,
-  initialViewportHeight = FILE_TREE_DEFAULT_VIEWPORT_HEIGHT,
-}: FileTreeViewProps): JSX.Element {
+type WindowRowProps = {
+  frame: FileTreeRenderRowFrame;
+  row: FileTreeVisibleRow;
+  slot: number | string;
+  position: number;
+  stickyZIndex?: number;
+  pressedCopy?: boolean;
+  occludedHeight?: number;
+};
+
+// Sticky candidates are materialized on each scroll. Compare indices so both
+// pinned and in-flow rows can skip the diff until the model or view changes.
+class WindowRow extends Component<WindowRowProps> {
+  override shouldComponentUpdate(next: WindowRowProps): boolean {
+    const { frame, row, position, stickyZIndex } = this.props;
+    return (
+      !next.frame.canReuseRows ||
+      row.index !== next.row.index ||
+      position !== next.position ||
+      stickyZIndex !== next.stickyZIndex ||
+      this.props.pressedCopy !== next.pressedCopy ||
+      this.props.occludedHeight !== next.occludedHeight ||
+      frame.visualFocusPath !== next.frame.visualFocusPath ||
+      frame.contextHoverPath !== next.frame.contextHoverPath
+    );
+  }
+
+  // Even when the button stays put, input must use the latest viewport and sticky rows.
+  private readonly input: Pick<
+    FileTreeRenderRowFrame,
+    'onKeyDown' | 'onRowClick'
+  > = {
+    onKeyDown: (event) => this.props.frame.onKeyDown(event),
+    onRowClick: (event, item, path, mode) =>
+      this.props.frame.onRowClick(
+        event,
+        item,
+        path,
+        this.props.pressedCopy === true ? 'sticky' : mode
+      ),
+  };
+
+  override render({
+    frame,
+    row,
+    slot,
+    position,
+    stickyZIndex,
+    pressedCopy,
+    occludedHeight,
+  }: WindowRowProps): JSX.Element {
+    return renderStyledRow(
+      frame,
+      row,
+      slot,
+      stickyZIndex == null
+        ? {
+            style: {
+              translate: `0 calc(${position} * max(var(--trees-row-height), ${frame.itemHeight}px))`,
+            },
+          }
+        : {
+            mode: 'sticky',
+            style: {
+              left: '0',
+              position: 'absolute',
+              right: '0',
+              top: `${position}px`,
+              zIndex: `${stickyZIndex}`,
+              pointerEvents: pressedCopy === true ? 'none' : undefined,
+              clipPath:
+                occludedHeight != null && occludedHeight > 0
+                  ? 'inset(' + occludedHeight + 'px 0 0)'
+                  : undefined,
+            },
+          },
+      this.input
+    );
+  }
+}
+
+const ROW_POSITION_BLOCK_SIZE = 256;
+
+// Shift the group as the window scrolls so rows that stay in view can keep
+// their own translations. Restart the coordinates every 256 slots to keep
+// the CSS offsets small even in very large trees.
+function renderFlowRows(
+  frame: FileTreeRenderRowFrame,
+  windowRows: readonly FileTreeVisibleRow[],
+  hiddenRowPaths: ReadonlySet<string>,
+  keyOffset: number,
+  pinnedPress: FileTreeLayoutStickyRow<FileTreeVisibleRow> | undefined,
+  windowTop: number
+): JSX.Element | null {
+  const rows =
+    hiddenRowPaths.size === 0
+      ? windowRows
+      : windowRows.filter(
+          (row) => !hiddenRowPaths.has(getFileTreeRowPath(row))
+        );
+  // The painted sticky copy lets pointer events through to its original
+  // button. Keep that button in this keyed sibling list at the exact
+  // position of its copy while the native press is active.
+  // Inserting a retained button on the wrong side of the range can
+  // reparent the pressed element during a reversal, cancelling the click.
+  const rendered =
+    pinnedPress == null
+      ? rows
+      : [...rows, pinnedPress.row].sort((a, b) => a.index - b.index);
+  const firstRow = rendered[0];
+  if (firstRow == null) {
+    return null;
+  }
+
+  const firstKey = firstRow.index + keyOffset;
+  const blockStart =
+    Math.floor(firstKey / ROW_POSITION_BLOCK_SIZE) * ROW_POSITION_BLOCK_SIZE;
+  const groupOffset = firstKey - blockStart;
+  const rowHeight = `max(var(--trees-row-height), ${frame.itemHeight}px)`;
+  return (
+    <div
+      data-file-tree-virtualized-rows="true"
+      style={{ translate: `0 calc(${-groupOffset} * ${rowHeight})` }}
+    >
+      {rendered.map((row) => {
+        const slot = row.index + keyOffset;
+        return (
+          <WindowRow
+            key={slot}
+            frame={frame}
+            row={row}
+            slot={slot}
+            pressedCopy={pinnedPress?.row === row}
+            position={
+              groupOffset +
+              (pinnedPress?.row === row
+                ? (pinnedPress.top - windowTop) / frame.itemHeight
+                : row.index - (windowRows[0]?.index ?? row.index))
+            }
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+export function FileTreeView(viewProps: FileTreeViewProps): JSX.Element {
   'use no memo';
+  const {
+    composition,
+    controller,
+    gitStatusByPath,
+    ignoredGitDirectories,
+    directoriesWithGitChanges,
+    icons,
+    instanceId,
+    itemHeight = FILE_TREE_DEFAULT_ITEM_HEIGHT,
+    labels = DEFAULT_FILE_TREE_LABELS,
+    overscan = FILE_TREE_DEFAULT_OVERSCAN,
+    renamingEnabled = false,
+    renderRowDecoration,
+    searchBlurBehavior = 'close',
+    searchEnabled = false,
+    searchFakeFocus = false,
+    slotHost,
+    stickyFolders: showStickyFolders = false,
+    flattenedSegmentsTruncation,
+    nameTruncationPriority,
+    estimatedVisibleRowCount = 0,
+    initialViewportHeight = FILE_TREE_DEFAULT_VIEWPORT_HEIGHT,
+  } = viewProps;
   const contextMenuAnchorRef = useRef<HTMLDivElement>(null);
   const contextMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const isScrollingRef = useRef(false);
@@ -1254,6 +1635,12 @@ export function FileTreeView({
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const rowButtonRefs = useRef(new Map<string, HTMLElement>());
+  const slotsRef = useRef<FileTreeRenderRowFrame['slots']>(new Map());
+  const touchedButtonsRef = useRef(new WeakSet<Element>());
+  const pendingRowClicks = useRef(
+    new WeakMap<HTMLElement, RowPresses>()
+  ).current;
+  const releasedTouches = useMemo(() => new Map<number, RowPresses>(), []);
   const stickyRowButtonRefs = useRef(new Map<string, HTMLElement>());
   const updateViewportRef = useRef<() => void>(() => {});
   const measuredViewportHeightRef = useRef<number | null>(null);
@@ -1292,16 +1679,25 @@ export function FileTreeView({
   const touchLongPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
   );
-  const ignoredInheritanceCache = useMemo(() => new Map<string, boolean>(), []);
-  const [, setControllerRevision] = useState(0);
+  const ignoredInheritanceCache = useMemo(
+    () =>
+      (ignoredGitDirectories?.size ?? 0) > 0
+        ? new Map<string, boolean>()
+        : undefined,
+    [ignoredGitDirectories]
+  );
+  const [controllerRevision, setControllerRevision] = useState(0);
   // Persists across re-subscribes of the controller-subscription effect so the
   // genuine initial snapshot is suppressed only once per component instance.
   // A local `let` reset on every effect re-run and swallowed the first real
   // emit after each re-subscribe (model updated, DOM went stale). See
   // shouldBumpControllerRevision for the full rationale.
   const hasSeenInitialControllerSnapshotRef = useRef(false);
-  const [activeItemPath, setActiveItemPath] = useState<string | null>(null);
+  const [activeItemPath, setActiveItemPath] = useState<string | null>(() =>
+    viewProps.preview?.hasFocus === true ? controller.getFocusedPath() : null
+  );
   const [contextHoverPath, setContextHoverPath] = useState<string | null>(null);
+  const contextMenuPointerRef = useRef<{ x?: number; y?: number }>({});
   const [contextMenuAnchorTop, setContextMenuAnchorTop] = useState<
     number | null
   >(null);
@@ -1309,6 +1705,7 @@ export function FileTreeView({
     'focus' | 'pointer' | null
   >(null);
   const [scrollSettledRevision, setScrollSettledRevision] = useState(0);
+  const lastHoverRevisionRef = useRef(0);
   const [contextMenuState, setContextMenuState] = useState<{
     anchorRect: FileTreeContextMenuOpenContext['anchorRect'] | null;
     item: FileTreeContextMenuItem;
@@ -1383,11 +1780,7 @@ export function FileTreeView({
     pendingStickyKeyboardScrollTopRef.current = null;
   };
 
-  // Trees that mount with an already-open search session (because a caller
-  // passed `initialSearchQuery`) should not steal focus from sibling trees
-  // during mount when the consumer opted into `'retain'` blur behavior. The
-  // legacy `'close'` behavior still auto-focuses so that existing keybind-driven
-  // search sessions continue to work.
+  // A retained initial query can filter a tree without taking focus on mount.
   const skipInitialSearchAutoFocusRef = useRef(
     searchBlurBehavior === 'retain' && controller.isSearchOpen()
   );
@@ -1417,12 +1810,60 @@ export function FileTreeView({
     setFakeSearchFocusActive((previous) => (previous ? false : previous));
   }, []);
 
+  // Start in the preview's viewport so that a fling does not pay for
+  // rendering the first page again before mounting its actual rows.
+  const initialTop = useRef(viewProps.preview?.scrollTop).current;
+  // A sticky ancestor should not cover the focused preview row while
+  // adopting a scrolled viewport. Resume sticky navigation on movement.
+  const protectedTopRef = useRef(initialTop ?? 0);
+  const stickyPressRef = useRef<string | undefined>(undefined);
+  const pressedRowRef = useRef<FileTreeVisibleRow | undefined>(undefined);
+  const flowPressRef = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const owner = scrollRef.current?.ownerDocument.defaultView;
+    if (owner == null || initialTop == null) return;
+    let refresh: number | undefined;
+    const finish = (): void => {
+      if (stickyPressRef.current == null && flowPressRef.current == null)
+        return;
+      flowPressRef.current = undefined;
+      stickyPressRef.current = undefined;
+      pressedRowRef.current = undefined;
+      // Allow native click targeting to finish before releasing a retained
+      // button. A canceled or off-pane press still needs a normal layout.
+      refresh ??= owner.requestAnimationFrame(() => {
+        refresh = undefined;
+        updateViewportRef.current();
+      });
+    };
+    owner.addEventListener('pointerup', finish, true);
+    owner.addEventListener('pointercancel', finish, true);
+    owner.addEventListener('blur', finish);
+    return () => {
+      owner.removeEventListener('pointerup', finish, true);
+      owner.removeEventListener('pointercancel', finish, true);
+      owner.removeEventListener('blur', finish);
+      if (refresh != null) owner.cancelAnimationFrame(refresh);
+    };
+  }, [initialTop]);
+  const pressedFlowPathRef = useRef<string | undefined>(undefined);
+  const [preserveHit, setPreserveHit] = useState(() => {
+    if (
+      initialTop == null ||
+      initialTop === 0 ||
+      viewProps.preview?.hasFocus !== true
+    )
+      return false;
+    const y = controller.getFocusedIndex() * itemHeight - initialTop;
+    return y > -itemHeight && y < initialViewportHeight;
+  });
+  const stickyFolders = showStickyFolders && !preserveHit;
   const [layoutState, setLayoutState] = useState<FileTreeViewLayoutState>(() =>
     computeFileTreeViewLayoutState({
       controller,
       itemHeight,
       overscan,
-      scrollTop: 0,
+      scrollTop: initialTop ?? 0,
       stickyFolders,
       viewportHeight: initialViewportHeight,
     })
@@ -1433,15 +1874,16 @@ export function FileTreeView({
   }, []);
 
   const contextMenuEnabled =
-    composition?.contextMenu?.enabled === true ||
-    composition?.contextMenu?.render != null ||
-    composition?.contextMenu?.onOpen != null ||
-    composition?.contextMenu?.onClose != null;
+    composition?.contextMenu?.enabled ??
+    (composition?.contextMenu?.render != null ||
+      composition?.contextMenu?.onOpen != null ||
+      composition?.contextMenu?.onClose != null);
   const contextMenuTriggerMode =
     composition?.contextMenu?.triggerMode ??
     (contextMenuEnabled ? 'right-click' : 'both');
   const contextMenuButtonTriggerEnabled =
     contextMenuTriggerMode === 'both' || contextMenuTriggerMode === 'button';
+  const hasMenuButton = contextMenuEnabled && contextMenuButtonTriggerEnabled;
   const contextMenuButtonVisibility =
     composition?.contextMenu?.buttonVisibility ?? 'when-needed';
   const contextMenuRightClickEnabled =
@@ -1561,13 +2003,102 @@ export function FileTreeView({
     }),
     [layoutSnapshot.window.endIndex, layoutSnapshot.window.startIndex]
   );
+  const windowRef = useRef({
+    range,
+    offset: 0,
+    viewProps,
+    controllerRevision,
+    rows: [] as readonly FileTreeVisibleRow[],
+  });
+  const previous = windowRef.current;
+  // Keep the drag source mounted even on small scrolls. Outside a drag,
+  // only reassign slots on large jumps, with pressed buttons protected.
+  const rowKeyOffset =
+    previous.offset +
+    (dragSession != null ||
+    (flowPressRef.current == null &&
+      shouldRecycleWindow(previous.range, layoutSnapshot.window))
+      ? previous.range.start - range.start
+      : 0);
+  // Controller updates and external renders can change any row. A custom
+  // decoration may also depend on state outside the tree.
+  const canReuseRows =
+    previous.viewProps === viewProps &&
+    previous.controllerRevision === controllerRevision &&
+    renderRowDecoration == null;
+  const windowRows = canReuseRows
+    ? getWindowRows(controller, range, previous.rows)
+    : controller.getVisibleRows(range.start, range.end);
+  useLayoutEffect(() => {
+    windowRef.current = {
+      range,
+      offset: rowKeyOffset,
+      viewProps,
+      controllerRevision,
+      rows: windowRows,
+    };
+  }, [range, rowKeyOffset, viewProps, controllerRevision, windowRows]);
   // The overlay DOM mirrors `overlayRows` (which includes the scrollTop=0
   // preview). The virtualized scroll content, on the other hand, must only
   // hide rows that the overlay is *actually* sticky-covering — at rest the
   // overlay is CSS-hidden, so filtering out preview rows would leave empty
   // slots where the real rows belong.
-  const stickyRows = overlayRows;
-  const occludedStickyRows = layoutSnapshot.sticky.rows;
+  // A sticky folder may become an ordinary row while its button is
+  // pressed. Keep the keyed button at the actual flow position until
+  // release. The rest of the sticky stack and the viewport stay live.
+  const activeFlowPath = flowPressRef.current;
+  const pressedRow = pressedRowRef.current;
+  // A press can cross both edges of a viewport and return to its
+  // original button. Keep that button mounted above the viewport while
+  // its path is absent from both the flow and the sticky stack.
+  const outside =
+    pressedRow != null &&
+    (pressedRow.index < range.start || pressedRow.index > range.end);
+  const pinnedPress =
+    activeFlowPath == null
+      ? undefined
+      : (layoutSnapshot.sticky.rows.find(
+          ({ row }) => getFileTreeRowPath(row) === activeFlowPath
+        ) ?? (outside ? { row: pressedRow, top: -itemHeight } : undefined));
+  const pressedPath = stickyPressRef.current;
+  const retainedRow =
+    pressedPath != null &&
+    !layoutSnapshot.sticky.rows.some(
+      ({ row }) => getFileTreeRowPath(row) === pressedPath
+    )
+      ? (windowRows.find((row) => getFileTreeRowPath(row) === pressedPath) ??
+        pressedRow)
+      : undefined;
+  // During a flow press the speculative overlay for a future wheel
+  // must never win hit testing when a reversal returns exactly to zero.
+  const stickyRows = useMemo(
+    () =>
+      retainedRow == null
+        ? activeFlowPath == null
+          ? overlayRows
+          : layoutSnapshot.sticky.rows
+        : [
+            ...layoutSnapshot.sticky.rows,
+            {
+              row: retainedRow,
+              top: outside
+                ? -itemHeight
+                : retainedRow.index * itemHeight -
+                  layoutSnapshot.physical.scrollTop,
+            },
+          ].sort((a, b) => a.row.index - b.row.index),
+    [
+      outside,
+      activeFlowPath,
+      retainedRow,
+      overlayRows,
+      layoutSnapshot.sticky.rows,
+      itemHeight,
+      layoutSnapshot.physical.scrollTop,
+    ]
+  );
+  const occludedStickyRows =
+    retainedRow == null ? layoutSnapshot.sticky.rows : stickyRows;
   const totalScrollableHeight = layoutSnapshot.physical.totalHeight;
   const stickyOverlayHeight = layoutSnapshot.sticky.height;
   const stickyRowPathSet = useMemo(
@@ -1678,7 +2209,7 @@ export function FileTreeView({
         const scrollElement = scrollRef.current;
         preserveStickyKeyboardFocusAtScrollTop(
           targetPath,
-          scrollElement?.scrollTop ?? null
+          scrollElement == null ? null : treeScrollTop(scrollElement)
         );
         domFocusOwnerRef.current = true;
         setActiveItemPath((previousPath) =>
@@ -1725,7 +2256,7 @@ export function FileTreeView({
             : Math.max(
                 0,
                 Math.min(
-                  focusedIndex * itemHeight - scrollElement.scrollTop,
+                  focusedIndex * itemHeight - treeScrollTop(scrollElement),
                   Math.max(0, viewportHeight - itemHeight)
                 )
               );
@@ -1790,7 +2321,7 @@ export function FileTreeView({
               controller,
               itemHeight,
               overscan,
-              scrollTop: scrollElement.scrollTop,
+              scrollTop: treeScrollTop(scrollElement),
               stickyFolders,
               viewportHeight: liveViewportHeight,
             }).snapshot.sticky.height;
@@ -2128,7 +2659,11 @@ export function FileTreeView({
       // iOS Safari can otherwise promote the same long press into its native
       // HTML drag flow before the touch-specific listeners take over.
       clearPendingTouchStart({ restoreNativeDraggable: false });
-      if (controller.startDrag(targetPath) === false) {
+      if (
+        !dragSource.isConnected ||
+        dragSource.dataset.itemPath !== targetPath ||
+        controller.startDrag(targetPath) === false
+      ) {
         dragSource.setAttribute('draggable', 'true');
         if (touchSourceElementRef.current === dragSource) {
           touchSourceElementRef.current = null;
@@ -2321,7 +2856,7 @@ export function FileTreeView({
       const scrollElement = scrollRef.current;
       preserveStickyKeyboardFocusAtScrollTop(
         activeStickyFocusPath,
-        scrollElement?.scrollTop ?? null
+        scrollElement == null ? null : treeScrollTop(scrollElement)
       );
       controller.focusPath(activeStickyFocusPath);
     }
@@ -2454,7 +2989,7 @@ export function FileTreeView({
     ) {
       preserveStickyKeyboardFocusAtScrollTop(
         nextFocusedPath,
-        scrollElement?.scrollTop ?? null
+        scrollElement == null ? null : treeScrollTop(scrollElement)
       );
       domFocusOwnerRef.current = true;
       setActiveItemPath((previousPath) =>
@@ -2644,12 +3179,18 @@ export function FileTreeView({
     if (rootElement == null) {
       return;
     }
-    if (layoutSnapshot.physical.scrollTop <= 0) {
+    // A sticky press can keep its real overlay active while a short wheel
+    // returns to zero. Hide only the pre-rendered preview here. If the
+    // layout still occludes flow rows, their mirrors own the hit targets.
+    if (
+      layoutSnapshot.physical.scrollTop <= 0 &&
+      occludedStickyRows.length === 0
+    ) {
       rootElement.dataset.scrollAtTop = 'true';
     } else {
       delete rootElement.dataset.scrollAtTop;
     }
-  }, [layoutSnapshot.physical.scrollTop]);
+  }, [layoutSnapshot.physical.scrollTop, occludedStickyRows.length]);
 
   useLayoutEffect(() => {
     let scrollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2665,11 +3206,29 @@ export function FileTreeView({
       initialViewportHeight
     );
 
-    const update = (): void => {
-      const nextItemCount = controller.getVisibleCount();
+    // Stream commits and public observers stay synchronous. Only the view
+    // merges consecutive pages into one refresh. Scroll, focus or a local
+    // edit can consume the pending revision before the frame callback.
+    let streamFrame: number | undefined;
+    const update = (scrollOnly = false): void => {
+      if (streamFrame != null) {
+        scrollOnly = false;
+        cancelAnimationFrame(streamFrame);
+        streamFrame = undefined;
+        setControllerRevision((revision) => revision + 1);
+      }
+      const nextItemCount = Math.max(
+        controller.getVisibleCount(),
+        controller.getSearchValue().length > 0 ? 0 : estimatedVisibleRowCount
+      );
       const nextViewportHeight = getCachedViewportHeight(
         measuredViewportHeightRef.current,
         initialViewportHeight
+      );
+      const origin = syncScrollSpace(
+        scrollElement,
+        nextItemCount * itemHeight,
+        nextViewportHeight
       );
       const maxScrollTop = Math.max(
         0,
@@ -2681,16 +3240,43 @@ export function FileTreeView({
         scrollElement.scrollTop = maxScrollTop;
       }
 
-      setLayoutState(
-        computeFileTreeViewLayoutState({
+      const next = {
+        scrollOrigin: origin,
+        ...computeFileTreeViewLayoutState({
+          scrollRows: nextItemCount,
+          keepFlowPath: pressedFlowPathRef.current,
           controller,
           itemHeight,
           overscan,
-          scrollTop: Math.min(scrollElement.scrollTop, maxScrollTop),
-          stickyFolders,
+          scrollTop: Math.min(scrollElement.scrollTop + origin, maxScrollTop),
+          // A large first wheel can move the pressed button beyond the
+          // window in this very layout. Restore sticky candidates here,
+          // before the preserveHit state update commits.
+          stickyFolders:
+            stickyFolders ||
+            (showStickyFolders &&
+              flowPressRef.current != null &&
+              pressedFlowPathRef.current == null),
           viewportHeight: nextViewportHeight,
-        })
-      );
+        }),
+      };
+      if (
+        scrollOnly &&
+        stickyPressRef.current == null &&
+        flowPressRef.current == null &&
+        windowRef.current.viewProps.renderRowDecoration == null &&
+        contextMenuStateRef.current == null &&
+        !debugDisableScrollSuppressionRef.current
+      ) {
+        setLayoutState((previous) =>
+          previous.scrollOrigin === next.scrollOrigin &&
+          hasSameScrollLayout(previous.snapshot, next.snapshot)
+            ? previous
+            : next
+        );
+      } else {
+        setLayoutState(next);
+      }
     };
 
     // Seed the physical scroll position from the controller's initial focus
@@ -2699,7 +3285,9 @@ export function FileTreeView({
     if (!initialFocusedScrollAppliedRef.current) {
       initialFocusedScrollAppliedRef.current = true;
       const initialFocusedIndex = controller.getFocusedIndex();
-      if (initialFocusedIndex >= 0) {
+      if (initialTop != null) {
+        scrollElement.scrollTop = initialTop;
+      } else if (initialFocusedIndex >= 0) {
         const initialViewportHeightPx = getCachedViewportHeight(
           measuredViewportHeightRef.current,
           initialViewportHeight
@@ -2719,6 +3307,11 @@ export function FileTreeView({
                 )
               )
             : 0;
+        syncScrollSpace(
+          scrollElement,
+          controller.getVisibleCount() * itemHeight,
+          initialViewportHeightPx
+        );
         scrollFocusedRowIntoView(
           scrollElement,
           initialFocusedIndex,
@@ -2730,7 +3323,11 @@ export function FileTreeView({
     }
 
     updateViewportRef.current = update;
-    const unsubscribe = controller.subscribe(() => {
+    const unsubscribe = controller.subscribe((streamPage) => {
+      if (streamPage === true && typeof requestAnimationFrame !== 'undefined') {
+        streamFrame ??= requestAnimationFrame(() => update());
+        return;
+      }
       if (shouldBumpControllerRevision(hasSeenInitialControllerSnapshotRef)) {
         setControllerRevision((revision) => revision + 1);
       }
@@ -2810,8 +3407,36 @@ export function FileTreeView({
       }, 200);
     };
 
-    const onScroll = (): void => {
-      update();
+    // A compact desktop owner can move the scroller in a wheel handler.
+    // Update hit targets before another input task and coalesce the later
+    // native notification only when its offset is still the same.
+    let publishedTop: number | undefined;
+    const onScroll = (event: Event): void => {
+      if (event.type === 'file-tree-wheel-position') {
+        publishedTop = scrollElement.scrollTop;
+      } else if (publishedTop != null) {
+        const samePosition = scrollElement.scrollTop === publishedTop;
+        publishedTop = undefined;
+        if (samePosition) return;
+      }
+
+      if (
+        (preserveHit || pressedFlowPathRef.current != null) &&
+        Math.abs(scrollElement.scrollTop - protectedTopRef.current) >=
+          itemHeight
+      ) {
+        pressedFlowPathRef.current = undefined;
+        setPreserveHit(false);
+      }
+      update(true);
+      controller.onViewportScroll(
+        treeScrollTop(scrollElement),
+        getCachedViewportHeight(
+          measuredViewportHeightRef.current,
+          initialViewportHeight
+        ),
+        itemHeight
+      );
       if (scrollElement.scrollTop > 0) {
         clearOverlayReveal();
       }
@@ -2867,6 +3492,27 @@ export function FileTreeView({
       onPreScroll();
     };
 
+    // The browser can cancel pointer events to take over scrolling while a
+    // finger is still down.
+    const trackTouches = (event: TouchEvent): void => {
+      const buttons = new WeakSet<Element>();
+      for (const { target } of event.touches) {
+        const button = getEventRowButton(target);
+        if (button != null) {
+          buttons.add(button);
+        }
+      }
+      touchedButtonsRef.current = buttons;
+    };
+    const contactEvents = ['touchstart', 'touchend', 'touchcancel'] as const;
+    for (const type of contactEvents) {
+      listElement?.addEventListener(type, trackTouches, {
+        passive: true,
+        capture: true,
+      });
+    }
+    if (initialTop != null)
+      scrollElement.addEventListener('file-tree-wheel-position', onScroll);
     scrollElement.addEventListener('scroll', onScroll, { passive: true });
     scrollElement.addEventListener('wheel', onPreScroll, { passive: true });
     scrollElement.addEventListener('touchmove', onPreScroll, { passive: true });
@@ -2889,6 +3535,11 @@ export function FileTreeView({
     return () => {
       updateViewportRef.current = () => {};
       unsubscribe();
+      if (streamFrame != null) cancelAnimationFrame(streamFrame);
+      for (const type of contactEvents) {
+        listElement?.removeEventListener(type, trackTouches, true);
+      }
+      scrollElement.removeEventListener('file-tree-wheel-position', onScroll);
       scrollElement.removeEventListener('scroll', onScroll);
       scrollElement.removeEventListener('wheel', onPreScroll);
       scrollElement.removeEventListener('touchmove', onPreScroll);
@@ -2914,15 +3565,28 @@ export function FileTreeView({
       measuredViewportHeightRef.current = null;
       resizeObserver?.disconnect();
     };
-  }, [controller, initialViewportHeight, itemHeight, overscan, stickyFolders]);
+  }, [
+    controller,
+    estimatedVisibleRowCount,
+    initialViewportHeight,
+    initialTop,
+    preserveHit,
+    showStickyFolders,
+    itemHeight,
+    overscan,
+    stickyFolders,
+  ]);
 
   useLayoutEffect(() => {
+    if (!hasMenuButton) {
+      contextMenuPointerRef.current = {};
+    }
     if (contextMenuEnabled || contextMenuState == null) {
       return;
     }
 
     closeContextMenu(false);
-  }, [closeContextMenu, contextMenuEnabled, contextMenuState]);
+  }, [closeContextMenu, contextMenuEnabled, contextMenuState, hasMenuButton]);
 
   // Invoking the consumer's `render()` more than once per logical open swaps
   // the returned DOM element, which detaches anything a parent page was about
@@ -3069,6 +3733,11 @@ export function FileTreeView({
         : (rowButtonRefs.current.get(focusedPath) ?? null);
     const activeTreeElement = getActiveTreeElement(rootElement);
     const activeTreeElementPath = activeTreeElement?.dataset.itemPath ?? null;
+    // A recycled button can keep DOM focus as its path changes, so the new
+    // path never gets a focusin event.
+    if (focusedPath != null && activeTreeElementPath === focusedPath) {
+      setActiveItemPath(focusedPath);
+    }
     const renameInputOwnsFocus =
       isRenaming && renameInputRef.current === activeTreeElement;
     const searchInputOwnsFocus =
@@ -3165,9 +3834,9 @@ export function FileTreeView({
       !shouldSuppressDomFocusForScrollRequest &&
       pendingStickyKeyboardScrollTop != null &&
       pendingStickyKeyboardScrollTop.path === focusedPath &&
-      scrollElement.scrollTop !== pendingStickyKeyboardScrollTop.scrollTop;
+      treeScrollTop(scrollElement) !== pendingStickyKeyboardScrollTop.scrollTop;
     if (shouldRestoreStickyKeyboardScrollTop) {
-      scrollElement.scrollTop = pendingStickyKeyboardScrollTop.scrollTop;
+      setTreeScrollTop(scrollElement, pendingStickyKeyboardScrollTop.scrollTop);
     }
 
     if (
@@ -3178,6 +3847,9 @@ export function FileTreeView({
       shouldRestoreFocusedRowViewportOffset ||
       (shouldOwnDomFocus &&
         focusedPathChanged &&
+        // A pointer can focus the clipped edge of a visible row. Preserve
+        // its viewport while keyboard navigation still reveals new rows.
+        !(initialTop != null && activeTreeElementPath === focusedPath) &&
         pendingStickyFocusPath !== focusedPath &&
         !shouldPreserveStickyKeyboardFocusViewport &&
         scrollFocusedRowIntoView(
@@ -3269,6 +3941,7 @@ export function FileTreeView({
     stickyFolders,
     stickyOverlayHeight,
     totalScrollableHeight,
+    initialTop,
     visibleRows,
   ]);
 
@@ -3296,6 +3969,29 @@ export function FileTreeView({
     contextHoverPath;
   const isPointerContextMenuOpen = contextMenuState?.source === 'right-click';
 
+  // Firefox can restore :hover after scroll suppression without sending
+  // pointerover. Hit-test the last pointer position once on settle, while
+  // the pointer still has priority and is inside this tree.
+  useLayoutEffect(() => {
+    if (scrollSettledRevision === lastHoverRevisionRef.current) return;
+    lastHoverRevisionRef.current = scrollSettledRevision;
+    if (
+      isScrollingRef.current ||
+      !hasMenuButton ||
+      lastContextMenuInteraction !== 'pointer'
+    )
+      return;
+    const { x, y } = contextMenuPointerRef.current;
+    const root = rootRef.current;
+    if (x == null || y == null || root == null) return;
+    const surface = root.getRootNode() as Document | ShadowRoot;
+    const row = surface
+      .elementFromPoint?.(x, y)
+      ?.closest<HTMLElement>('[data-type="item"]');
+    if (row != null && root.contains(row))
+      setContextHoverPath(row.dataset.itemPath ?? null);
+  }, [hasMenuButton, lastContextMenuInteraction, scrollSettledRevision]);
+
   useLayoutEffect(() => {
     if (isScrollingRef.current && contextMenuState == null) {
       return;
@@ -3314,48 +4010,45 @@ export function FileTreeView({
     visibleRows,
   ]);
 
-  const handleTreePointerOver = useCallback((event: Event): void => {
-    if (isScrollingRef.current) {
-      return;
-    }
+  const handleTreePointerHover = useCallback(
+    (event: PointerEvent): void => {
+      const isMove = event.type === 'pointermove';
+      if (isMove && event.pointerType === 'touch') {
+        return;
+      }
 
-    if (isEventInContextMenu(event)) {
-      return;
-    }
+      // WebKit sends pointermove when a row changes under a stationary cursor.
+      // Only physical movement gives the pointer priority over keyboard focus.
+      const point = contextMenuPointerRef.current;
+      const moved =
+        point.x == null ||
+        point.x !== event.clientX ||
+        point.y !== event.clientY;
+      point.x = event.clientX;
+      point.y = event.clientY;
+      if (
+        isScrollingRef.current ||
+        (isMove &&
+          contextHoverPath != null &&
+          lastContextMenuInteraction === 'pointer') ||
+        !(event.target instanceof HTMLElement) ||
+        isEventInContextMenu(event)
+      ) {
+        return;
+      }
 
-    const target = event.target;
-    if (!(target instanceof HTMLElement)) {
-      return;
-    }
-
-    if (
-      target.closest?.(`[data-type="${CONTEXT_MENU_TRIGGER_TYPE}"]`) != null
-    ) {
-      return;
-    }
-
-    const stickyRowButton = target.closest?.(
-      '[data-file-tree-sticky-row="true"]'
-    );
-    const rowButton = target.closest?.('[data-type="item"]');
-    const nextPath =
-      stickyRowButton instanceof HTMLElement
-        ? (stickyRowButton.dataset.fileTreeStickyPath ?? null)
-        : rowButton instanceof HTMLElement
-          ? (rowButton.dataset.itemPath ?? null)
-          : null;
-
-    if (nextPath != null) {
-      setLastContextMenuInteraction((previousMode) =>
-        previousMode === 'pointer' ? previousMode : 'pointer'
-      );
-    }
-    setContextHoverPath((previousPath) =>
-      previousPath === nextPath ? previousPath : nextPath
-    );
-  }, []);
+      const row = event.target.closest<HTMLElement>('[data-type="item"]');
+      const path = row?.dataset.itemPath ?? null;
+      if (path != null && moved) {
+        setLastContextMenuInteraction('pointer');
+      }
+      setContextHoverPath(path);
+    },
+    [contextHoverPath, lastContextMenuInteraction]
+  );
 
   const handleTreePointerLeave = useCallback((): void => {
+    contextMenuPointerRef.current = {};
     setContextHoverPath(null);
   }, []);
 
@@ -3438,8 +4131,16 @@ export function FileTreeView({
     dragRowSnapshotRef.current = null;
   };
 
+  // Center the loading label in the visible part of the reserved tail.
+  // Overscanned rows above the viewport still count toward the window offset.
+  const gapStart = Math.max(
+    controller.getVisibleCount(),
+    layoutSnapshot.visible.startIndex
+  );
+  const gapEnd = layoutSnapshot.visible.endIndex;
   const windowHeight = layoutSnapshot.window.height;
-  const windowOffsetTop = layoutSnapshot.window.offsetTop;
+  const windowOffsetTop =
+    layoutSnapshot.window.offsetTop - (layoutState.scrollOrigin ?? 0);
   // The virtualized window is usually taller than the viewport once overscan
   // is included, so a negative sticky inset lets the overscanned slice hang
   // above and below the scroll container without pinning the element during
@@ -3467,6 +4168,7 @@ export function FileTreeView({
     focusedPath != null &&
     shouldRenderParkedFocusedRow &&
     !focusedRowIsMounted &&
+    pinnedPress?.row.index !== focusedIndex &&
     focusedIndex >= 0
       ? (visibleRows[focusedIndex] ??
         controller.getVisibleRows(focusedIndex, focusedIndex)[0] ??
@@ -3527,8 +4229,7 @@ export function FileTreeView({
   const visualContextHoverPath = contextMenuState?.path ?? contextHoverPath;
   const triggerButton = getTriggerAnchorButton(triggerPath);
   const triggerButtonVisible =
-    contextMenuEnabled &&
-    contextMenuButtonTriggerEnabled &&
+    hasMenuButton &&
     !isPointerContextMenuOpen &&
     !isRenaming &&
     triggerButton != null &&
@@ -3562,6 +4263,50 @@ export function FileTreeView({
         opacity: '0',
       }
     : undefined;
+
+  // pointerup and keyup can scroll the tree before the browser delivers click.
+  // Keep each press on its original button until its click or cancellation.
+  const getRowPresses = (
+    target: EventTarget | null
+  ): RowPresses | undefined => {
+    const button = getEventRowButton(target);
+    if (button == null) {
+      return undefined;
+    }
+    let presses = pendingRowClicks.get(button);
+    if (presses == null) {
+      presses = new Map();
+      pendingRowClicks.set(button, presses);
+    }
+    return presses;
+  };
+
+  const trackRowActivationKey = (event: KeyboardEvent): void => {
+    if (isSpaceSelectionKey(event)) {
+      const presses = getRowPresses(event.target);
+      const keyDown = presses?.get('Space');
+      if (event.type === 'keydown') {
+        // Changing modifiers during key repeat can cancel a later keydown
+        // while an earlier one can still produce a click.
+        if (keyDown == null || keyDown.defaultPrevented) {
+          presses?.set('Space', event);
+        }
+      } else if (
+        presses?.delete('Space') === true &&
+        keyDown?.defaultPrevented === false
+      ) {
+        // Enter can click while Space is held. Space only clicks after keyup.
+        presses.set('keyboard-click', null);
+      }
+      if (event.type === 'keyup') {
+        for (const button of rowButtonRefs.current.values()) {
+          pendingRowClicks.get(button)?.delete('Space');
+        }
+      }
+    } else if (event.key === 'Enter' && event.type === 'keydown') {
+      getRowPresses(event.target)?.set('keyboard-click', null);
+    }
+  };
 
   const handleRowClick = useCallback(
     (
@@ -3605,6 +4350,17 @@ export function FileTreeView({
 
       const clickedElement =
         event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+      if (clickedElement != null && event.isTrusted) {
+        const presses = pendingRowClicks.get(clickedElement);
+        if (event.detail === 0) {
+          presses?.delete('keyboard-click');
+        } else if (
+          'pointerId' in event &&
+          typeof event.pointerId === 'number'
+        ) {
+          presses?.delete(event.pointerId);
+        }
+      }
       const clickedRowIsVisible =
         row.index >= layoutSnapshot.visible.startIndex &&
         row.index <= layoutSnapshot.visible.endIndex;
@@ -3639,6 +4395,7 @@ export function FileTreeView({
       isSearchOpen,
       layoutSnapshot.visible.endIndex,
       layoutSnapshot.visible.startIndex,
+      pendingRowClicks,
       revealCanonicalRowAtStickyOffset,
     ]
   );
@@ -3661,16 +4418,23 @@ export function FileTreeView({
       return;
     }
 
+    // Match the other menu triggers without reading the decorated aria-label.
+    // A sticky folder can be mounted outside the virtualized window.
+    const triggerItemPath = triggerItem.getPath();
+    const row =
+      stickyRows.find(
+        (entry) => getFileTreeRowPath(entry.row) === triggerItemPath
+      )?.row ??
+      controller
+        .getVisibleRows(range.start, range.end)
+        .find((item) => getFileTreeRowPath(item) === triggerItemPath);
+    if (row == null) return;
+
     updateTriggerPosition(triggerButton);
     shouldRestoreContextMenuFocusRef.current = true;
-    const triggerItemPath = triggerItem.getPath();
     setContextMenuState({
       anchorRect: null,
-      item: {
-        kind: triggerItem.isDirectory() ? 'directory' : 'file',
-        name: triggerButton.getAttribute('aria-label') ?? triggerPath,
-        path: triggerItemPath,
-      },
+      item: createContextMenuItem(row, triggerItemPath),
       path: triggerItemPath,
       source: 'button',
       token: nextContextMenuToken(triggerItemPath, 'button'),
@@ -3682,6 +4446,20 @@ export function FileTreeView({
   // for where each ref is registered, which is the invariant sticky reuse
   // depends on.
   const flowRowFrame: FileTreeRenderRowFrame = {
+    preserveScrollOnPointerFocus: initialTop != null,
+    nameTruncationPriority,
+    canReuseRows,
+    getRowAttributes: viewProps.getRowAttributes,
+    slots: slotsRef.current,
+    isPressed:
+      dragSession == null
+        ? (element) => {
+            return (
+              (pendingRowClicks.get(element)?.size ?? 0) > 0 ||
+              touchedButtonsRef.current.has(element)
+            );
+          }
+        : undefined,
     contextHoverPath: visualContextHoverPath,
     contextMenuButtonTriggerEnabled,
     contextMenuButtonVisibility,
@@ -3724,26 +4502,25 @@ export function FileTreeView({
       ref={rootRef}
       id={treeDomId}
       data-file-tree-context-menu-button-visibility={
-        contextMenuEnabled && contextMenuButtonTriggerEnabled
-          ? contextMenuButtonVisibility
-          : undefined
+        hasMenuButton ? contextMenuButtonVisibility : undefined
       }
       data-file-tree-context-menu-trigger-mode={
         contextMenuEnabled ? contextMenuTriggerMode : undefined
       }
       data-file-tree-has-context-menu-action-lane={
-        contextMenuEnabled && contextMenuButtonTriggerEnabled
-          ? 'true'
-          : undefined
+        hasMenuButton ? 'true' : undefined
       }
       data-file-tree-has-git-lane={gitLaneActive ? 'true' : undefined}
+      data-flattened-truncation={flattenedSegmentsTruncation}
       data-file-tree-virtualized-root="true"
+      data-file-tree-interactive-scroll={initialTop != null || undefined}
       onDragLeave={dragAndDropEnabled ? handleTreeDragLeave : undefined}
       onDragOver={dragAndDropEnabled ? handleTreeDragOver : undefined}
       onDrop={dragAndDropEnabled ? handleTreeDrop : undefined}
       onKeyDown={handleTreeKeyDown}
       onPointerLeave={contextMenuEnabled ? handleTreePointerLeave : undefined}
-      onPointerOver={contextMenuEnabled ? handleTreePointerOver : undefined}
+      onPointerMove={hasMenuButton ? handleTreePointerHover : undefined}
+      onPointerOver={contextMenuEnabled ? handleTreePointerHover : undefined}
       role="tree"
       tabIndex={-1}
       style={{
@@ -3765,6 +4542,7 @@ export function FileTreeView({
             ref={searchInputRef}
             aria-activedescendant={activeDescendantId}
             aria-controls={treeDomId}
+            aria-label={labels.searchAriaLabel}
             placeholder={labels.searchPlaceholder}
             data-file-tree-search-input
             data-file-tree-search-input-fake-focus={
@@ -3778,8 +4556,9 @@ export function FileTreeView({
               // has focused or typed, the normal close-on-blur behavior
               // resumes.
               if (
-                searchBlurBehavior === 'retain' &&
-                !searchInputUserInteractedRef.current
+                searchBlurBehavior === 'keep' ||
+                (searchBlurBehavior === 'retain' &&
+                  !searchInputUserInteractedRef.current)
               ) {
                 return;
               }
@@ -3795,37 +4574,146 @@ export function FileTreeView({
           />
         </div>
       ) : null}
-      <div ref={scrollRef} data-file-tree-virtualized-scroll="true">
+      <div
+        ref={scrollRef}
+        data-file-tree-virtualized-scroll="true"
+        onPointerDownCapture={(event) => {
+          if (initialTop == null || event.button !== 0) return;
+          const button = getEventRowButton(event.target);
+          if (button != null) {
+            const path = button.dataset.itemPath;
+            pressedRowRef.current =
+              button.dataset.fileTreeStickyRow === 'true'
+                ? stickyRows.find(({ row }) => getFileTreeRowPath(row) === path)
+                    ?.row
+                : windowRows.find((row) => getFileTreeRowPath(row) === path);
+          }
+          stickyPressRef.current =
+            button?.dataset.fileTreeStickyRow === 'true'
+              ? button.dataset.itemPath
+              : undefined;
+          // At the top a speculative overlay can time out without any
+          // scroll event. Retain its pressed button until native click.
+          if (
+            stickyPressRef.current != null &&
+            event.currentTarget.scrollTop === 0
+          )
+            updateViewportRef.current();
+        }}
+      >
         {stickyFolders && hasStickyUiMount && stickyRows.length > 0 ? (
           <div aria-hidden="true" data-file-tree-sticky-overlay="true">
             <div
               data-file-tree-sticky-overlay-content="true"
-              style={{ height: `${overlayRowsHeight}px` }}
+              style={{
+                height: `${retainedRow == null ? overlayRowsHeight : stickyOverlayHeight}px`,
+                // After a reversal, a pressed header can return to the
+                // flow while its original button still owns the click.
+                // Extend the desktop wheel boundary to cover that button
+                // without painting over any intervening rows.
+                ...(retainedRow == null || outside
+                  ? {}
+                  : {
+                      boxSizing: 'content-box',
+                      backgroundClip: 'content-box',
+                      paddingBottom: `${Math.max(0, (retainedRow.index + 1) * itemHeight - layoutSnapshot.physical.scrollTop - stickyOverlayHeight)}px`,
+                    }),
+              }}
             >
-              {stickyRows.map((entry, index) =>
-                renderStyledRow(
-                  stickyRowFrame,
-                  entry.row,
-                  `sticky:${getFileTreeRowPath(entry.row)}`,
-                  {
-                    mode: 'sticky',
-                    style: {
-                      left: '0',
-                      position: 'absolute',
-                      right: '0',
-                      top: `${entry.top}px`,
-                      zIndex: `${stickyRows.length - index}`,
-                    },
-                  }
-                )
-              )}
+              {stickyRows.map((entry, index) => {
+                const key = `sticky:${getFileTreeRowPath(entry.row)}`;
+                return (
+                  <WindowRow
+                    key={key}
+                    slot={key}
+                    frame={stickyRowFrame}
+                    row={entry.row}
+                    position={entry.top}
+                    stickyZIndex={stickyRows.length - index}
+                    pressedCopy={pinnedPress?.row === entry.row}
+                    // A pushed child can slide under the pointer-transparent
+                    // parent. Keep its covered pixels out of hit testing so
+                    // the original pressed flow row receives the release.
+                    occludedHeight={
+                      pinnedPress != null &&
+                      pinnedPress.row.index < entry.row.index
+                        ? pinnedPress.top + itemHeight - entry.top
+                        : undefined
+                    }
+                  />
+                );
+              })}
             </div>
           </div>
         ) : null}
         <div
           ref={listRef}
           data-file-tree-virtualized-list="true"
-          style={{ height: `${totalScrollableHeight}px` }}
+          onContextMenuCapture={(event) => {
+            if (
+              event.button === 2 &&
+              (event.buttons & 1) === 0 &&
+              'pointerId' in event &&
+              typeof event.pointerId === 'number'
+            ) {
+              getRowPresses(event.target)?.delete(event.pointerId);
+            }
+          }}
+          onPointerDownCapture={(event) => {
+            // Only flow rows reach this listener. Keep this row mounted
+            // until scrolling one row would move it out from under the
+            // pointer. At zero also suppress the hidden sticky preview.
+            const button = getEventRowButton(event.target);
+            if (
+              initialTop != null &&
+              showStickyFolders &&
+              event.button === 0 &&
+              scrollRef.current != null &&
+              button != null
+            ) {
+              flowPressRef.current = button.dataset.itemPath;
+              if (button.dataset.itemType === 'folder') {
+                protectedTopRef.current = scrollRef.current.scrollTop;
+                pressedFlowPathRef.current = button.dataset.itemPath;
+                if (protectedTopRef.current === 0) setPreserveHit(true);
+              }
+            }
+            if (event.pointerType === 'touch') {
+              // Multi-finger taps can end without a click. Once another finger
+              // lands, release the rows still waiting for those clicks.
+              for (const [pointerId, presses] of releasedTouches) {
+                presses.delete(pointerId);
+              }
+              releasedTouches.clear();
+            }
+            getRowPresses(event.target)?.set(event.pointerId, null);
+          }}
+          onPointerUpCapture={(event) => {
+            if (event.pointerType === 'touch') {
+              const presses = getRowPresses(event.target);
+              if (presses != null) {
+                releasedTouches.set(event.pointerId, presses);
+              }
+            }
+          }}
+          onPointerMoveCapture={(event) => {
+            // Pressing the primary button while another is held sends pointermove.
+            if (
+              event.button === 0 &&
+              event.buttons > 1 &&
+              (event.buttons & 1) !== 0
+            ) {
+              getRowPresses(event.target)?.set(event.pointerId, null);
+            }
+          }}
+          onPointerCancelCapture={(event) => {
+            getRowPresses(event.target)?.delete(event.pointerId);
+          }}
+          onKeyDownCapture={trackRowActivationKey}
+          onKeyUpCapture={trackRowActivationKey}
+          style={{
+            height: `${Math.min(totalScrollableHeight, MAX_SPACER_HEIGHT)}px`,
+          }}
         >
           <div
             data-file-tree-virtualized-sticky-offset="true"
@@ -3840,7 +4728,31 @@ export function FileTreeView({
               bottom: `${windowStickyBottomInset}px`,
             }}
           >
-            {renderRangeChildren(flowRowFrame, range, stickyRowPathSet)}
+            {renderFlowRows(
+              flowRowFrame,
+              windowRows,
+              stickyRowPathSet,
+              rowKeyOffset,
+              pinnedPress,
+              layoutSnapshot.window.offsetTop -
+                layoutSnapshot.physical.scrollTop
+            )}
+            {estimatedVisibleRowCount > 0 && gapEnd >= gapStart && (
+              <div
+                data-file-tree-stream-gap=""
+                role="status"
+                style={{
+                  position: 'absolute',
+                  insetInline: '12px',
+                  textAlign: 'center',
+                  top: `${((gapStart + gapEnd) / 2 - range.start) * itemHeight}px`,
+                  lineHeight: `${itemHeight}px`,
+                  opacity: 0.65,
+                }}
+              >
+                {labels.folderLoading}
+              </div>
+            )}
             {parkedFocusedRow != null && parkedFocusedRowOffset != null
               ? renderStyledRow(
                   flowRowFrame,

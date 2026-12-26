@@ -1,7 +1,7 @@
 import {
   appendChildReference,
   createDirectoryChildIndex,
-  createPresortedDirectoryChildIndex,
+  createLazyDirectoryChildIndex,
 } from './child-index';
 import { rebuildDirectoryChildAggregates } from './child-index';
 import {
@@ -37,19 +37,17 @@ export interface BuilderFinishOptions {
   skipSubtreeCountPass?: boolean;
 }
 
-type PreparedInputKind = 'prepared' | 'presorted';
+type PreparedInputKind = 'prepared' | 'presorted' | PresortedPathBytes;
 
-const PREPARED_INPUT_KIND = Symbol('pathStorePreparedInputKind');
+// Only inputs prepared in this module can skip shape checks. Keeping the
+// marker off the object also lets React serialize it across an RSC boundary.
+const preparedInputKinds = new WeakMap<object, PreparedInputKind>();
 
-type ValidatedPreparedInput = InternalPreparedInput & {
-  [PREPARED_INPUT_KIND]?: PreparedInputKind;
-};
-
-function attachPreparedInputKind<TValue extends InternalPreparedInput>(
+function rememberPreparedInputKind<TValue extends InternalPreparedInput>(
   value: TValue,
   kind: PreparedInputKind
 ): TValue {
-  (value as ValidatedPreparedInput)[PREPARED_INPUT_KIND] = kind;
+  preparedInputKinds.set(value, kind);
   return value;
 }
 
@@ -64,10 +62,16 @@ import {
 import type { BenchmarkInstrumentation } from './internal/benchmarkInstrumentation';
 import { resolvePathStoreOptions } from './options';
 import { parseInputPath } from './path';
+import {
+  decodePresortedPathBytes,
+  type PresortedPathBytes,
+  validatePresortedPathBytes,
+} from './path-bytes';
 import type {
   PathStoreCompareEntry,
   PathStoreOptions,
   PathStorePathComparator,
+  PathStorePreparedInput,
 } from './public-types';
 import { internSegment } from './segments';
 import { createSegmentTable } from './segments';
@@ -165,7 +169,7 @@ export function prepareInput(
   options: PathStoreOptions = {}
 ): InternalPreparedInput {
   const preparedPaths = preparePathEntries(paths, options);
-  return attachPreparedInputKind(
+  return rememberPreparedInputKind(
     {
       paths: preparedPaths.map((entry) => entry.path),
       preparedPaths,
@@ -194,7 +198,7 @@ export function preparePresortedInput(
     }
   }
 
-  return attachPreparedInputKind(
+  return rememberPreparedInputKind(
     {
       paths,
       presortedPaths: paths,
@@ -204,14 +208,58 @@ export function preparePresortedInput(
   );
 }
 
+// Only a locally prepared handle can skip decoding. Cloning the handle
+// serializes its ordinary presorted string fields, as in the string API.
+export function getPreparedPathBytes(
+  input: PathStorePreparedInput
+): PresortedPathBytes | undefined {
+  const kind = preparedInputKinds.get(input);
+  return typeof kind === 'object' ? kind : undefined;
+}
+
+// Keep a stable copy so a reset or later JS fallback sees exactly the
+// bytes we validated, even if the sender edits or detaches its buffer.
+export function preparePresortedPathBytes(
+  input: PresortedPathBytes,
+  transfer: boolean
+): PathStorePreparedInput {
+  const { version, pathCount, data } = input;
+  validatePresortedPathBytes({ version, pathCount, data });
+  const snapshot: PresortedPathBytes = {
+    version,
+    pathCount,
+    data: transfer
+      ? structuredClone(data, { transfer: [data] })
+      : new Uint8Array(data).slice().buffer,
+  };
+  let decoded: InternalPreparedInput | undefined;
+  const strings = () =>
+    (decoded ??= preparePresortedInput(
+      Object.freeze(decodePresortedPathBytes(snapshot))
+    ));
+  return rememberPreparedInputKind(
+    {
+      get paths() {
+        return strings().paths;
+      },
+      get presortedPaths() {
+        return strings().paths;
+      },
+      get presortedPathsContainDirectories() {
+        return strings().presortedPathsContainDirectories;
+      },
+    },
+    snapshot
+  );
+}
+
 export function getPreparedInputEntries(
   preparedInput: import('./public-types').PathStorePreparedInput
 ): readonly PreparedPath[] {
-  const internalPreparedInput =
-    preparedInput as Partial<ValidatedPreparedInput>;
+  const internalPreparedInput = preparedInput as Partial<InternalPreparedInput>;
   const preparedPaths = internalPreparedInput.preparedPaths;
   if (
-    internalPreparedInput[PREPARED_INPUT_KIND] === 'prepared' &&
+    preparedInputKinds.get(preparedInput) === 'prepared' &&
     preparedPaths != null
   ) {
     return preparedPaths;
@@ -227,10 +275,10 @@ export function getPreparedInputEntries(
 export function getPreparedInputPresortedPaths(
   preparedInput: import('./public-types').PathStorePreparedInput
 ): readonly string[] | null {
-  const internalPreparedInput =
-    preparedInput as Partial<ValidatedPreparedInput>;
+  const internalPreparedInput = preparedInput as Partial<InternalPreparedInput>;
+  const kind = preparedInputKinds.get(preparedInput);
   if (
-    internalPreparedInput[PREPARED_INPUT_KIND] === 'presorted' &&
+    (kind === 'presorted' || typeof kind === 'object') &&
     internalPreparedInput.presortedPaths != null
   ) {
     return internalPreparedInput.presortedPaths;
@@ -310,10 +358,10 @@ export class PathStoreBuilder {
       for (let index = 0; index < hintCount; index += 1) {
         const path = initialExpandedPaths[index];
         const length = path.length;
+        // Only '/' can name the empty first segment of an absolute path.
+        if (length === 0) continue;
         normalizedPaths.add(
-          length > 0 && path.charCodeAt(length - 1) === 47
-            ? path.slice(0, length - 1)
-            : path
+          path.charCodeAt(length - 1) === 47 ? path.slice(0, length - 1) : path
         );
       }
       this.initialExpandedPathSet = normalizedPaths;
@@ -475,7 +523,9 @@ export class PathStoreBuilder {
           }
 
           if (hasTrailingSlash) {
-            if (segmentStart < endIndex) {
+            // A trailing slash can terminate an empty name. Only a fully
+            // shared directory prefix already consumed the slash itself.
+            if (segmentStart <= endIndex) {
               const parentId = dirStack[stackTop];
               if (parentId === undefined) {
                 throw new Error(
@@ -1033,7 +1083,7 @@ export class PathStoreBuilder {
     // Replace the root's directory index with a presorted-lightweight version
     // so it also skips child-position-map population like all other directories
     // created in this pass.
-    directories.set(0, createPresortedDirectoryChildIndex());
+    directories.set(0, createLazyDirectoryChildIndex());
 
     // Forward pass: create directory indexes and register children.  Node IDs
     // are assigned sequentially during presorted construction, so iterating in
@@ -1053,7 +1103,7 @@ export class PathStoreBuilder {
       }
 
       if (isDirectoryNode(node)) {
-        const dirIndex = createPresortedDirectoryChildIndex();
+        const dirIndex = createLazyDirectoryChildIndex();
         directories.set(nodeId, dirIndex);
 
         // If the next node shares this directory as its parent, the cache

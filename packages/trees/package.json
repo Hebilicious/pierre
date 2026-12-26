@@ -1,21 +1,33 @@
 {
   "name": "@pierre/trees",
-  "version": "1.0.0",
+  "version": "1.5.0",
+  "description": "Virtualized file trees for React and vanilla JavaScript with SSR, streaming and on-demand folder loading.",
+  "homepage": "https://trees.software",
   "license": "apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pierrecomputer/pierre.git",
+    "directory": "packages/trees"
+  },
   "files": [
     "dist",
+    "CHANGELOG.md",
     "LICENSE.md",
     "NOTICE.md",
     "README.md"
   ],
   "type": "module",
   "sideEffects": [
+    "./dist/web-components.js",
     "./dist/components/web-components.js"
   ],
   "typesVersions": {
     "*": {
       "*": [
         "dist/*"
+      ],
+      "input": [
+        "dist/preparedInput.d.ts"
       ],
       "react": [
         "dist/react/index.d.ts"
@@ -28,10 +40,20 @@
       ]
     }
   },
+  "imports": {
+    "#trees-icons": {
+      "pierre-trees-minimal": "./dist/minimalIcons.js",
+      "default": "./dist/builtInIcons.js"
+    }
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./input": {
+      "types": "./dist/preparedInput.d.ts",
+      "import": "./dist/preparedInput.js"
     },
     "./web-components": {
       "types": "./dist/web-components.d.ts",
@@ -44,6 +66,14 @@
     "./ssr": {
       "types": "./dist/ssr/index.d.ts",
       "import": "./dist/ssr/index.js"
+    },
+    "./worker": {
+      "types": "./dist/worker.d.ts",
+      "import": "./dist/worker.js"
+    },
+    "./wasm": {
+      "types": "./dist/wasm.d.ts",
+      "import": "./dist/wasm.js"
     }
   },
   "publishConfig": {
@@ -54,6 +84,7 @@
   },
   "dependencies": {
     "@pierre/path-store": "workspace:*",
+    "@pierre/path-store-wat": "workspace:*",
     "@pierre/theming": "workspace:*",
     "preact": "catalog:",
     "preact-render-to-string": "catalog:"
