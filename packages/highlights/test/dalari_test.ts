@@ -808,3 +808,147 @@ test('dalari: narrative declarations, Typst headings/lists, {for} loops, and {ta
   ]);
   assertLineFedParity('dalari', code);
 });
+
+test('dalari: spec 0.3 axes, external/export raw literals, machines, properties, couples, and named tests', () => {
+  const code =
+    'axis region {\n' +
+    '  north\n' +
+    '  south\n' +
+    '}\n' +
+    'exclude region.north & region.south\n' +
+    'external demo.feed { type: Int? }\n' +
+    'export demo.out { template: r"""rate={demo.rate}""" }\n' +
+    'machine demo.counter {\n' +
+    '  initial: State { note: null }\n' +
+    '  on tick(s: State) when s.count < 10 { set: { count: s.count + 1 } }\n' +
+    '}\n' +
+    'property demo.bounded on demo.counter {\n' +
+    '  always: s.active implies eventually s.count == 10\n' +
+    '}\n' +
+    'property demo.shift(x: Int) {\n' +
+    '  holds: (demo.rate within region.north asOf 2026-01-01 under rel.v1) + x >= 0\n' +
+    '}\n' +
+    'couple demo.pair(a: State, b: State) { where: a.count == b.count }\n' +
+    'test demo.smoke "smoke" { expect true }\n';
+  expect(tokenKinds('dalari', code)).toEqual([
+    ['axis', 'keyword'],
+    ['region', 'function.definition'],
+    ['{', 'punctuation.bracket'],
+    ['north', 'function.definition'],
+    ['south', 'function.definition'],
+    ['}', 'punctuation.bracket'],
+    ['exclude', 'keyword'],
+    ['region.north', 'variable'],
+    ['&', 'operator'],
+    ['region.south', 'variable'],
+    ['external', 'keyword'],
+    ['demo.feed', 'function.definition'],
+    ['{', 'punctuation.bracket'],
+    ['type', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['Int', 'type'],
+    ['?', 'operator'],
+    ['}', 'punctuation.bracket'],
+    ['export', 'keyword'],
+    ['demo.out', 'function.definition'],
+    ['{', 'punctuation.bracket'],
+    ['template', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['r"""rate={demo.rate}"""', 'string'],
+    ['}', 'punctuation.bracket'],
+    ['machine', 'keyword'],
+    ['demo.counter', 'function.definition'],
+    ['{', 'punctuation.bracket'],
+    ['initial', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['State', 'type'],
+    ['{', 'punctuation.bracket'],
+    ['note', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['null', 'constant'],
+    ['}', 'punctuation.bracket'],
+    ['on', 'keyword'],
+    ['tick', 'function.definition'],
+    ['(', 'punctuation.bracket'],
+    ['s', 'variable.parameter'],
+    [':', 'punctuation.delimiter'],
+    ['State', 'type'],
+    [')', 'punctuation.bracket'],
+    ['when', 'keyword'],
+    ['s.count', 'variable'],
+    ['<', 'operator'],
+    ['10', 'number'],
+    ['{', 'punctuation.bracket'],
+    ['set', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['{', 'punctuation.bracket'],
+    ['count', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['s.count', 'variable'],
+    ['+', 'operator'],
+    ['1', 'number'],
+    ['} }', 'punctuation.bracket'],
+    ['}', 'punctuation.bracket'],
+    ['property', 'keyword'],
+    ['demo.bounded', 'function.definition'],
+    ['on', 'keyword'],
+    ['demo.counter', 'variable'],
+    ['{', 'punctuation.bracket'],
+    ['always', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['s.active', 'variable'],
+    ['implies eventually', 'keyword'],
+    ['s.count', 'variable'],
+    ['==', 'operator'],
+    ['10', 'number'],
+    ['}', 'punctuation.bracket'],
+    ['property', 'keyword'],
+    ['demo.shift', 'function.definition'],
+    ['(', 'punctuation.bracket'],
+    ['x', 'variable.parameter'],
+    [':', 'punctuation.delimiter'],
+    ['Int', 'type'],
+    [') {', 'punctuation.bracket'],
+    ['holds', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['(', 'punctuation.bracket'],
+    ['demo.rate', 'variable'],
+    ['within', 'keyword'],
+    ['region.north', 'variable'],
+    ['asOf', 'keyword'],
+    ['2026-01-01', 'string.special'],
+    ['under', 'keyword'],
+    ['rel.v1', 'variable'],
+    [')', 'punctuation.bracket'],
+    ['+', 'operator'],
+    ['x', 'variable'],
+    ['>=', 'operator'],
+    ['0', 'number'],
+    ['}', 'punctuation.bracket'],
+    ['couple', 'keyword'],
+    ['demo.pair', 'function.definition'],
+    ['(', 'punctuation.bracket'],
+    ['a', 'variable.parameter'],
+    [':', 'punctuation.delimiter'],
+    ['State', 'type'],
+    [',', 'punctuation.delimiter'],
+    ['b', 'variable.parameter'],
+    [':', 'punctuation.delimiter'],
+    ['State', 'type'],
+    [') {', 'punctuation.bracket'],
+    ['where', 'property'],
+    [':', 'punctuation.delimiter'],
+    ['a.count', 'variable'],
+    ['==', 'operator'],
+    ['b.count', 'variable'],
+    ['}', 'punctuation.bracket'],
+    ['test', 'keyword'],
+    ['demo.smoke', 'function.definition'],
+    ['"smoke"', 'string'],
+    ['{', 'punctuation.bracket'],
+    ['expect', 'keyword'],
+    ['true', 'boolean'],
+    ['}', 'punctuation.bracket'],
+  ]);
+  assertLineFedParity('dalari', code);
+});

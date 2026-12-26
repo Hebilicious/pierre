@@ -13,14 +13,15 @@
   ;; what they say about the next token. $hlDalari dispatches on the group.
   (keyword-table $dalariWords $mem.dalariWords $mem.dalariWords+512
     (group ;; 1: a keyword
-      "adopt" "and" "at" "bound" "ci" "derived" "during"
-      "expects" "forbids" "if" "in" "kind" "match" "motivatedBy" "not" "open"
-      "or" "per" "permits" "requires" "say" "since" "spread" "where"
-      "withdraw" "wordings")
+      "adopt" "and" "asOf" "at" "bound" "ci" "derived" "during" "eventually"
+      "exclude" "expects" "forbids" "if" "implies" "in" "kind" "match"
+      "motivatedBy" "not" "open" "or" "per" "permits" "requires" "say" "since"
+      "spread" "under" "when" "where" "withdraw" "within" "wordings")
     (group ;; 2: the next path is the ID the item declares
-      "calendar" "claim" "context" "corpus" "edition" "fn" "measurement"
-      "migration" "narrative" "norm" "override" "page" "priority" "quantity"
-      "query" "question" "rule" "term" "text")
+      "calendar" "claim" "context" "corpus" "couple" "edition"
+      "external" "fn" "machine" "measurement" "migration" "narrative" "norm"
+      "override" "page" "priority" "quantity" "query" "question"
+      "rule" "term" "text")
     (group "scale")               ;; 3: declares a name, then a block of members
     (group "enum")                ;; 4: a type, then a block of members
     (group "unit")                ;; 5: the next word is a unit
@@ -30,13 +31,15 @@
     (group "reading")             ;; 9: a keyword before `.field`
     (group "passage")             ;; 10: a key string, then a raw literal
     (group "false" "true")        ;; 11
-    (group "unknown")             ;; 12
+    (group "null" "unknown")      ;; 12
     (group "project")             ;; 13: a keyword at the start of an item
     (group "source")              ;; 14: a keyword at the start of an item
     (group "view")                ;; 15: declares a name; begins a member
     (group "expect")              ;; 16: a keyword; begins a member
-    (group "table")               ;; 17: binds in a prose hole `{table ...}`
-    (group "by"))                 ;; 18: sort keyword in a prose hole `{table/for ... by ...}`
+    (group "axis")                ;; 17: declares an axis and a block of axis member definitions
+    (group "on")                  ;; 18: transition header at line start, or property target mid-line
+    (group "table")               ;; 19: binds in a prose hole `{table ...}`
+    (group "by"))                 ;; 20: sort keyword in a prose hole `{table/for ... by ...}`
 
   ;; Frames and blocks are stacks of 3-bit kinds in an i64: 21 levels. A
   ;; deeper level is counted but not recorded.
@@ -155,8 +158,9 @@
 
   ;; The keyword group of the word [$lhs, $rhs), 0 for a name. The word is
   ;; copied first: the table's lookup reads 16 bytes, which may pass $end.
-  ;; Its hash cannot tell `excuses` from `expects`, `test` from `text`, or
-  ;; `scope` from `scale`, so the first of each pair is matched here.
+  ;; Its hash cannot tell `excuses` from `expects`, `export` from `expect`,
+  ;; `property` from `priority`, `test` from `text`, or `scope` from `scale`,
+  ;; so the first of each pair is matched here.
   (func $dalariWord (param $lhs i32) (param $rhs i32) (result i32)
     (local $n i32)
     (local.set $n (i32.sub (local.get $rhs) (local.get $lhs)))
@@ -169,7 +173,7 @@
     (if (i32.eq (local.get $n) (i32.const 4))
       (then
         (if (i32.eq (i32.load (local.get $lhs)) (i32.const "test"))
-          (then (return (i32.const 1))))))
+          (then (return (i32.const 2))))))
     (if (i32.eq (local.get $n) (i32.const 5))
       (then
         (if
@@ -177,6 +181,13 @@
             (i32.eq (i32.load (local.get $lhs)) (i32.const "scop"))
             (i32.eq (i32.load8_u offset=4 (local.get $lhs)) (i32.const "e")))
           (then (return (i32.const 9))))))
+    (if (i32.eq (local.get $n) (i32.const 6))
+      (then
+        (if
+          (i32.and
+            (i32.eq (i32.load (local.get $lhs)) (i32.const "expo"))
+            (i32.eq (i32.load16_u offset=4 (local.get $lhs)) (i32.const "rt")))
+          (then (return (i32.const 2))))))
     (if (i32.eq (local.get $n) (i32.const 7))
       (then
         (if
@@ -184,6 +195,13 @@
             (i32.eq (i32.load (local.get $lhs)) (i32.const "excu"))
             (i32.eq (i32.load offset=3 (local.get $lhs)) (i32.const "uses")))
           (then (return (i32.const 1))))))
+    (if (i32.eq (local.get $n) (i32.const 8))
+      (then
+        (if
+          (i32.and
+            (i32.eq (i32.load (local.get $lhs)) (i32.const "prop"))
+            (i32.eq (i32.load offset=4 (local.get $lhs)) (i32.const "erty")))
+          (then (return (i32.const 2))))))
     (keyword-table.get $dalariWords (local.get $lhs) (local.get $rhs)))
 
   ;; A unit follows a number or `Num` ending at $p: one space, then a word
@@ -441,6 +459,8 @@
     (local $prev i32)
     (local $passage i32)
     (local $ends i32)
+    (local $axisNext i32)
+    (local $axisDepth i32)
     (call $lexEmitLeadingContinuation)
     (if
       (i32.and
@@ -458,7 +478,9 @@
         (local.set $expect (i32.load offset=48 (i32.const $mem.dalariState)))
         (local.set $prev (i32.load offset=52 (i32.const $mem.dalariState)))
         (local.set $passage (i32.load offset=56 (i32.const $mem.dalariState)))
-        (local.set $ends (i32.load offset=60 (i32.const $mem.dalariState)))))
+        (local.set $ends (i32.load offset=60 (i32.const $mem.dalariState)))
+        (local.set $axisNext (i32.load offset=64 (i32.const $mem.dalariState)))
+        (local.set $axisDepth (i32.load offset=68 (i32.const $mem.dalariState)))))
     (block $done
       (loop $next
         (local.set $gap (global.get $ptr))
@@ -467,6 +489,7 @@
           (then
             (local.set $midLine (i32.const 0))
             (local.set $blockNext (i32.const 0))
+            (local.set $axisNext (i32.const 0))
             ;; inline literals end with their line, inner ones first
             (block $lines
               (loop $inline
@@ -670,7 +693,30 @@
                       (local.set $hl (enum.get $Token.number))
                       (global.set $ptr (call $dalariWordEnd (local.get $lhs)))
                       (br $emit)))
-                  (if (call $dalariIsLetter (local.get $c))
+                  ;; raw triple-quoted literal `r"""..."""`
+          (if (i32.and (i32.eq (local.get $c) (i32.const "r")) (call $dalariTriple (i32.add (local.get $lhs) (i32.const 1))))
+            (then
+              (global.set $ptr (i32.add (local.get $lhs) (i32.const 4)))
+              (local.set $hl (enum.get $Token.string))
+              (local.set $ends (i32.const 1))
+              (if (call $dalariOpensBlock (global.get $ptr))
+                (then
+                  (local.set $mode (i32.const 3))
+                  (br $emit)))
+              (block $rawClosed
+                (loop $l
+                  (br_if $rawClosed (i32.ge_u (global.get $ptr) (global.get $end)))
+                  (local.set $c (i32.load8_u (global.get $ptr)))
+                  (br_if $rawClosed (byteset.get "\0a\0d" (local.get $c)))
+                  (if (call $dalariTriple (global.get $ptr))
+                    (then
+                      (global.set $ptr (i32.add (global.get $ptr) (i32.const 3)))
+                      (br $rawClosed)))
+                  (global.set $ptr (i32.add (global.get $ptr) (i32.const 1)))
+                  (br $l)))
+              (br $emit)))
+
+          (if (call $dalariIsLetter (local.get $c))
                     (then
                       (local.set $p (call $dalariWordEnd (local.get $lhs)))
                       (global.set $ptr (call $dalariPathEnd (local.get $p) (i32.const 0)))
@@ -852,6 +898,29 @@
               (global.set $ptr (i32.add (local.get $lhs) (i32.const 2)))
               (br $emit)))
 
+          ;; raw triple-quoted literal `r"""..."""`
+          (if (i32.and (i32.eq (local.get $c) (i32.const "r")) (call $dalariTriple (i32.add (local.get $lhs) (i32.const 1))))
+            (then
+              (global.set $ptr (i32.add (local.get $lhs) (i32.const 4)))
+              (local.set $hl (enum.get $Token.string))
+              (local.set $ends (i32.const 1))
+              (if (call $dalariOpensBlock (global.get $ptr))
+                (then
+                  (local.set $mode (i32.const 3))
+                  (br $emit)))
+              (block $rawClosed
+                (loop $l
+                  (br_if $rawClosed (i32.ge_u (global.get $ptr) (global.get $end)))
+                  (local.set $c (i32.load8_u (global.get $ptr)))
+                  (br_if $rawClosed (byteset.get "\0a\0d" (local.get $c)))
+                  (if (call $dalariTriple (global.get $ptr))
+                    (then
+                      (global.set $ptr (i32.add (global.get $ptr) (i32.const 3)))
+                      (br $rawClosed)))
+                  (global.set $ptr (i32.add (global.get $ptr) (i32.const 1)))
+                  (br $l)))
+              (br $emit)))
+
           (if (call $dalariIsLetter (local.get $c))
             (then
               (local.set $p (call $dalariWordEnd (local.get $lhs)))
@@ -902,6 +971,16 @@
                         (i32.eq (local.get $block) (i32.const 7)))
                       (i32.eq (local.get $block) (i32.const 4))))
                   (br $emit)))
+              ;; axis member definition inside `axis <name> { ... }`
+              (if
+                (i32.and
+                  (i32.eqz (local.get $mode))
+                  (i32.and
+                    (i32.ne (local.get $axisDepth) (i32.const 0))
+                    (i32.eq (local.get $blockDepth) (local.get $axisDepth))))
+                (then
+                  (local.set $hl (enum.get $Token.function.definition))
+                  (br $emit)))
               ;; a key whose `:` is on a later line: the word begins a member of a
               ;; block of fields, and only a comment follows it on its line
               (if
@@ -941,93 +1020,103 @@
               (if
                 (i32.and
                   (i32.and (i32.ne (local.get $group) (i32.const 0)) (i32.ne (local.get $wasExpect) (i32.const 1)))
-                  (i32.or (i32.lt_u (local.get $group) (i32.const 17)) (i32.ne (local.get $mode) (i32.const 0))))
+                  (i32.or (i32.lt_u (local.get $group) (i32.const 19)) (i32.ne (local.get $mode) (i32.const 0))))
                 (then
                   (local.set $ends (i32.const 0))
                   (local.set $hl (enum.get $Token.keyword))
                   (block $word
-                    (block $source
-                      (block $project
-                        (block $unknown
-                          (block $boolean
-                            (block $passage
-                              (block $field
-                                (block $as
-                                  (block $for
-                                    (block $binds
-                                      (block $unit
-                                        (block $enum
-                                          (block $scale
-                                            (block $declares
-                                              (br_table
-                                                $word $word $declares $scale $enum $unit $binds $for
-                                                $as $field $passage $boolean $unknown $project $source
-                                                $declares $word $binds $word
-                                                $word
-                                                (local.get $group)))
-                                            ;; $declares
-                                            (local.set $expect (i32.const 1))
+                    (block $on
+                      (block $axis
+                        (block $source
+                          (block $project
+                            (block $unknown
+                              (block $boolean
+                                (block $passage
+                                  (block $field
+                                    (block $as
+                                      (block $for
+                                        (block $binds
+                                          (block $unit
+                                            (block $enum
+                                              (block $scale
+                                                (block $declares
+                                                  (br_table
+                                                    $word $word $declares $scale $enum $unit $binds $for
+                                                    $as $field $passage $boolean $unknown $project $source
+                                                    $declares $word $axis $on $binds $word
+                                                    $word
+                                                    (local.get $group)))
+                                                ;; $declares
+                                                (local.set $expect (i32.const 1))
+                                                (br $emit))
+                                              ;; $scale
+                                              (local.set $expect (i32.const 1))
+                                              (local.set $blockNext (i32.const 4))
+                                              (br $emit))
+                                            ;; $enum
+                                            (local.set $blockNext (i32.const 4))
                                             (br $emit))
-                                          ;; $scale
-                                          (local.set $expect (i32.const 1))
-                                          (local.set $blockNext (i32.const 4))
+                                          ;; $unit
+                                          (local.set $expect (i32.const 2))
                                           (br $emit))
-                                        ;; $enum
-                                        (local.set $blockNext (i32.const 4))
+                                        ;; $binds
+                                        (local.set $expect (i32.const 3))
+                                        (local.set $binding (i32.const 1))
                                         (br $emit))
-                                      ;; $unit
-                                      (local.set $expect (i32.const 2))
+                                      ;; $for: `[for x in …: …]` and `{for x in …: …}` bind; `requires(…) for validity` names a member
+                                      (if
+                                        (i32.or
+                                          (i32.eq (local.get $wasPrev) (i32.const 1))
+                                          (i32.and
+                                            (i32.ne (local.get $mode) (i32.const 0))
+                                            (i32.eq (call $dalariTop (local.get $frames) (local.get $depth)) (i32.const 6))))
+                                        (then
+                                          (local.set $expect (i32.const 3))
+                                          (local.set $binding (i32.const 1)))
+                                        (else (local.set $expect (i32.const 4))))
                                       (br $emit))
-                                    ;; $binds
-                                    (local.set $expect (i32.const 3))
-                                    (local.set $binding (i32.const 1))
+                                    ;; $as
+                                    (local.set $expect (i32.const 5))
                                     (br $emit))
-                                  ;; $for: `[for x in …: …]` and `{for x in …: …}` bind; `requires(…) for validity` names a member
-                                  (if
-                                    (i32.or
-                                      (i32.eq (local.get $wasPrev) (i32.const 1))
-                                      (i32.and
-                                        (i32.ne (local.get $mode) (i32.const 0))
-                                        (i32.eq (call $dalariTop (local.get $frames) (local.get $depth)) (i32.const 6))))
+                                  ;; $field: `reading.asOf`
+                                  (if (i32.eq (call $dalariByte (local.get $p)) (i32.const "."))
                                     (then
-                                      (local.set $expect (i32.const 3))
-                                      (local.set $binding (i32.const 1)))
-                                    (else (local.set $expect (i32.const 4))))
-                                  (br $emit))
-                                ;; $as
-                                (local.set $expect (i32.const 5))
-                                (br $emit))
-                              ;; $field: `reading.asOf`
-                              (if (i32.eq (call $dalariByte (local.get $p)) (i32.const "."))
-                                (then
+                                      (local.set $ends (i32.const 1))
+                                      (br $emit)))
+                                  (local.set $hl (enum.get $Token.variable))
                                   (local.set $ends (i32.const 1))
-                                  (br $emit)))
-                              (local.set $hl (enum.get $Token.variable))
+                                  (br $emit))
+                                ;; $passage
+                                (local.set $passage (i32.const 1))
+                                (br $emit))
+                              ;; $boolean
+                              (local.set $hl (enum.get $Token.boolean))
                               (local.set $ends (i32.const 1))
                               (br $emit))
-                            ;; $passage
-                            (local.set $passage (i32.const 1))
+                            ;; $unknown
+                            (local.set $hl (enum.get $Token.constant))
+                            (local.set $ends (i32.const 1))
                             (br $emit))
-                          ;; $boolean
-                          (local.set $hl (enum.get $Token.boolean))
-                          (local.set $ends (i32.const 1))
+                          ;; $project: a keyword where it begins an item, else a value
+                          (if (i32.eqz (i32.and (local.get $start) (i32.eqz (local.get $mode))))
+                            (then
+                              (local.set $hl (enum.get $Token.constant))
+                              (local.set $ends (i32.const 1))))
                           (br $emit))
-                        ;; $unknown
-                        (local.set $hl (enum.get $Token.constant))
-                        (local.set $ends (i32.const 1))
+                        ;; $source
+                        (if (i32.and (local.get $start) (i32.eqz (local.get $mode)))
+                          (then (local.set $expect (i32.const 1)))
+                          (else
+                            (local.set $hl (enum.get $Token.constant))
+                            (local.set $ends (i32.const 1))))
                         (br $emit))
-                      ;; $project: a keyword where it begins an item, else a value
-                      (if (i32.eqz (i32.and (local.get $start) (i32.eqz (local.get $mode))))
-                        (then
-                          (local.set $hl (enum.get $Token.constant))
-                          (local.set $ends (i32.const 1))))
+                      ;; $axis
+                      (local.set $expect (i32.const 1))
+                      (local.set $axisNext (i32.const 1))
                       (br $emit))
-                    ;; $source
+                    ;; $on: `on tick(...)` at line start declares transition; `property p on m` mid-line references m
                     (if (i32.and (local.get $start) (i32.eqz (local.get $mode)))
-                      (then (local.set $expect (i32.const 1)))
-                      (else
-                        (local.set $hl (enum.get $Token.constant))
-                        (local.set $ends (i32.const 1))))
+                      (then (local.set $expect (i32.const 1))))
                     (br $emit))
                   ;; $word: `in` at the start of an item opens a block of items, `match` one of arms
                   (if
@@ -1097,6 +1186,10 @@
                   (local.get $blockDepth)
                   (select (local.get $blockNext) (i32.const 1) (local.get $blockNext))))
               (local.set $blockDepth (i32.add (local.get $blockDepth) (i32.const 1)))
+              (if (local.get $axisNext)
+                (then
+                  (local.set $axisDepth (local.get $blockDepth))
+                  (local.set $axisNext (i32.const 0))))
               (local.set $blockNext (i32.const 0))
               (local.set $prev (i32.const 4))
               (br $emit)))
@@ -1116,6 +1209,8 @@
                   (br $emit)))
               (if (local.get $blockDepth)
                 (then
+                  (if (i32.eq (local.get $blockDepth) (local.get $axisDepth))
+                    (then (local.set $axisDepth (i32.const 0))))
                   (local.set $blockDepth (i32.sub (local.get $blockDepth) (i32.const 1)))
                   (local.set $blocks (call $dalariCut (local.get $blocks) (local.get $blockDepth)))))
               (br $emit)))
@@ -1171,7 +1266,7 @@
                       (local.set $frames (call $dalariPush (local.get $frames) (i32.sub (local.get $depth) (i32.const 1)) (i32.const 0)))))))
               (br $emit)))
 
-          (if (byteset.get "=!<>+-*/&|" (local.get $c))
+          (if (byteset.get "=!<>+-*/&|?" (local.get $c))
             (then
               (local.set $hl (enum.get $Token.operator))
               ;; `==`, `!=`, `<=`, `>=`, `=>`, `->`
@@ -1199,5 +1294,7 @@
         (i32.store offset=48 (i32.const $mem.dalariState) (local.get $expect))
         (i32.store offset=52 (i32.const $mem.dalariState) (local.get $prev))
         (i32.store offset=56 (i32.const $mem.dalariState) (local.get $passage))
-        (i32.store offset=60 (i32.const $mem.dalariState) (local.get $ends)))))
+        (i32.store offset=60 (i32.const $mem.dalariState) (local.get $ends))
+        (i32.store offset=64 (i32.const $mem.dalariState) (local.get $axisNext))
+        (i32.store offset=68 (i32.const $mem.dalariState) (local.get $axisDepth)))))
 )
