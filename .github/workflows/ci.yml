@@ -46,7 +46,7 @@ jobs:
       - name: Select browsers for affected e2e tests
         id: e2e-affected
         run: |
-          out="$(moon query tasks --affected --downstream deep 2>/dev/null)" || out="trees:test-e2e"
+          out="$(moon query tasks --affected --dependents deep 2>/dev/null)" || out="trees:test-e2e"
           case "$out" in
             *trees:test-e2e*) echo "browsers=chromium webkit firefox" >> "$GITHUB_OUTPUT" ;;
             *test-e2e*) echo "browsers=chromium" >> "$GITHUB_OUTPUT" ;;
@@ -89,9 +89,9 @@ jobs:
         env:
           TREES_CROSS_BROWSER: '1'
         run: >-
-          moon ci --include-relations --summary detailed :build demo:build
-          diffshub:build docs:build docs:build-trees-site path-store:build-demo
-          :test :typecheck trees:test-e2e diffs:test-e2e root:lint root:lint-css
+          moon ci --summary detailed :build demo:build diffshub:build docs:build
+          docs:build-trees-site path-store:build-demo :test :typecheck
+          trees:test-e2e diffs:test-e2e root:lint root:lint-css
 
   actions-pinned:
     name: Actions pinned to SHA

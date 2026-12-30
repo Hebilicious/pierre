@@ -1,8 +1,4 @@
-$schema: 'https://moonrepo.dev/schemas/workspace.json'
-
-# Fail fast when a developer's proto-installed moon drifts from the repo pin
-# in .prototools; both must move together.
-versionConstraint: '2.6.10'
+$schema: 'https://titon.dev/schemas/workspace.json'
 
 projects:
   globs:

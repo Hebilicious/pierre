@@ -1,4 +1,4 @@
-$schema: 'https://moonrepo.dev/schemas/tasks.json'
+$schema: 'https://titon.dev/schemas/tasks.json'
 
 # Tasks shared by every JS/TS project. Only tasks that are string-identical
 # across all inheriting projects belong here; anything with per-project variance

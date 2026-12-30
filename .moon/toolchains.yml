@@ -1,4 +1,4 @@
-$schema: 'https://moonrepo.dev/schemas/toolchains.json'
+$schema: 'https://titon.dev/schemas/toolchains.json'
 
 # pnpm manages workspace installs and package-manager operations. Tool versions
 # come from .prototools (versionFromPrototools defaults to true), so pins live in

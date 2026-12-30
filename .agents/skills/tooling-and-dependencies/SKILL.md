@@ -11,16 +11,13 @@ description:
 ## Toolchain (proto)
 
 - Tool versions (bun, pnpm, node, moon, gh) are pinned in `.prototools` and
-  managed by [proto](https://moonrepo.dev/docs/proto); its shims put the pinned
+  managed by [proto](https://titon.dev/docs/proto); its shims put the pinned
   versions on PATH inside the repo. `proto use` installs everything after a pin
   changes.
 - Bump a tool by editing `.prototools` only — never install tools globally or
-  pin versions elsewhere. moon's version is additionally enforced by
-  `versionConstraint` in `.moon/workspace.yml` and mirrored as the
-  `@moonrepo/cli` catalog entry (for Vercel builders without proto); keep all
-  three in sync.
+  pin versions elsewhere.
 - CI and local shells resolve the same toolchain: CI installs it with
-  `moonrepo/setup-toolchain`, which runs `proto install` against the same
+  `titon/setup-toolchain`, which runs `proto install` against the same
   `.prototools`.
 
 ## Package Manager and Runtime
@@ -85,8 +82,8 @@ run in CI-detected shells; agent harnesses export `CI=1`):
   CI pipeline because a task with no deps or dependents is never affected
   through the graph.
 - Connected to the build graph (dev/prod, e2e variants, publish guards): keep
-  `runInCI: 'skip'` — `moon ci --include-relations` runs affected
-  runInCI-enabled tasks even when unrequested, which would pull them into CI.
-  Run them in CI-marked shells with `moonx <target> --ignore-ci-checks` (works
-  regardless of the shell's CI env). For non-moon commands that CI-gate
-  themselves, unset the var instead: `CI= pnpm publish --dry-run`.
+  `runInCI: 'skip'` — `moon ci` runs affected runInCI-enabled tasks even when
+  unrequested, which would pull them into CI. Run them in CI-marked shells with
+  `moonx <target> --ignore-ci-checks` (works regardless of the shell's CI env).
+  For non-moon commands that CI-gate themselves, unset the var instead:
+  `CI= pnpm publish --dry-run`.

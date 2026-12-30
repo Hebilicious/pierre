@@ -1,11 +1,11 @@
-$schema: 'https://moonrepo.dev/schemas/tasks.json'
+$schema: 'https://titon.dev/schemas/tasks.json'
 
 # Guard chain for packages published to npm. Each published package keeps a
 # single npm lifecycle script, `"prepublishOnly": "moon run <name>:prepublish"`,
 # which `pnpm publish` fires automatically; everything it runs is defined here.
 #
-# The chain stays `runInCI: 'skip'`: it depends on `build`, and moon ci
-# --include-relations runs affected runInCI-enabled tasks even when they are
+# The chain stays `runInCI: 'skip'`: it depends on `build`, and `moon ci`
+# runs affected runInCI-enabled tasks even when they are
 # not requested targets — which would drag publish guards (some of which fail
 # by design outside a real publish, like trees' assert-safe-publish) into
 # every CI run. Consequence: publishing from a CI-marked shell needs a `CI=`

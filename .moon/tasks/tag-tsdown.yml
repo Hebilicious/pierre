@@ -1,4 +1,4 @@
-$schema: 'https://moonrepo.dev/schemas/tasks.json'
+$schema: 'https://titon.dev/schemas/tasks.json'
 
 # Build/watch tasks for packages bundled with tsdown. Projects that deviate
 # (theming/trees append post-build asserts, trees watches extra paths)
@@ -29,7 +29,7 @@ tasks:
   # watcher must not clean that dist on startup: Vite/Next resolve workspace
   # packages through exported dist files while `^:dev` runs in parallel.
   # runInCI must stay 'skip': this task is a graph dependent of `build`, so
-  # 'always' would let `moon ci --include-relations` pull the watcher into the
+  # 'always' would let `moon ci` pull the watcher into the
   # CI pipeline and hang it. In CI-marked shells (agent harnesses), run it with
   # a `CI=` prefix: `CI= moonx <pkg>:dev`.
   dev:

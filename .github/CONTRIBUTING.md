@@ -145,7 +145,7 @@ license your work under the terms of the [Apache License 2.0](LICENSE).
 ### General
 
 - We use [pnpm](https://pnpm.io/) for package management and
-  [moon](https://moonrepo.dev/docs) for repo tasks
+  [moon](https://titon.dev/docs) for repo tasks
 - We use TypeScript throughout the project
 - Run `moon run root:lint` to check code style
 - Run `moon run root:format` to auto-format code
