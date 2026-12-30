@@ -20,11 +20,11 @@ themselves, unset the var: `CI= pnpm publish --dry-run`.
 ## Toolchain
 
 - Tool versions (bun, pnpm, node, moon, gh) are pinned in `.prototools` and
-  managed by [proto](https://moonrepo.dev/docs/proto); run `proto use` if a tool
-  is missing or a pin changed. Never install toolchain versions globally; bump
-  pins only in `.prototools`.
-- [moon](https://moonrepo.dev/docs) is the task runner; `package.json` scripts
-  are npm lifecycle hooks only.
+  managed by [proto](https://titon.dev/docs/proto); run `proto use` if a tool is
+  missing or a pin changed. Never install toolchain versions globally; bump pins
+  only in `.prototools`.
+- [moon](https://titon.dev/docs) is the task runner; `package.json` scripts are
+  npm lifecycle hooks only.
 
 ## Core Rules
 

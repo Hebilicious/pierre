@@ -1,4 +1,4 @@
-$schema: 'https://moonrepo.dev/schemas/project.json'
+$schema: 'https://titon.dev/schemas/project.json'
 
 # Local-only tasks avoid presets and set options explicitly. Rule of thumb:
 # moon ci executes EVERY affected runInCI-enabled task (requested targets
@@ -40,7 +40,7 @@ tasks:
       - 'public/llms.txt'
       - 'public/llms-full.txt'
     options:
-      mutex: 'docs-build'
+      lock: { type: 'mutex', name: 'docs-build' }
 
   build-trees-site:
     script:
@@ -61,7 +61,7 @@ tasks:
       - 'public/llms.txt'
       - 'public/llms-full.txt'
     options:
-      mutex: 'docs-build'
+      lock: { type: 'mutex', name: 'docs-build' }
 
   # Aggregator for environments that run `next build` outside moon (Vercel):
   # builds the workspace dependencies, nothing else. runInCI must be enabled

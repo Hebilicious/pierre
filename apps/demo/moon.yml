@@ -1,4 +1,4 @@
-$schema: 'https://moonrepo.dev/schemas/project.json'
+$schema: 'https://titon.dev/schemas/project.json'
 
 # Local-only tasks avoid presets and set options explicitly. Rule of thumb:
 # moon ci executes EVERY affected runInCI-enabled task (requested targets

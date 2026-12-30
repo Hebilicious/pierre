@@ -1,18 +1,17 @@
 # Contributing
 
-This monorepo uses [proto](https://moonrepo.dev/docs/proto) to manage the
-toolchain and [moon](https://moonrepo.dev/docs) to run tasks. Every tool version
-(bun, pnpm, node, moon, gh) is pinned in `.prototools`, so once proto is
-installed, everything else resolves to the right version automatically when you
-are inside the repo.
+This monorepo uses [proto](https://titon.dev/docs/proto) to manage the toolchain
+and [moon](https://titon.dev/docs) to run tasks. Every tool version (bun, pnpm,
+node, moon, gh) is pinned in `.prototools`, so once proto is installed,
+everything else resolves to the right version automatically when you are inside
+the repo.
 
 ## Setup
 
-1. **Install proto**
-   ([official guide](https://moonrepo.dev/docs/proto/install)):
+1. **Install proto** ([official guide](https://titon.dev/docs/proto/install)):
 
    ```bash
-   curl -fsSL https://moonrepo.dev/install/proto.sh | bash
+   curl -fsSL https://titon.dev/install/proto.sh | bash
    ```
 
    Restart your shell afterwards so proto's shims are on your `PATH`.
@@ -89,8 +88,8 @@ moon exec :typecheck --affected
 ```
 
 plus the focused tests for whatever you changed (`moonx <project>:test`). CI
-runs the affected portion of the graph (`moon ci --include-relations`), so a
-green local baseline usually means a green PR.
+runs the affected portion of the graph (`moon ci`), so a green local baseline
+usually means a green PR.
 
 ## Repo conventions
 
