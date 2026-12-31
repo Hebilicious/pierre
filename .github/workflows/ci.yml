@@ -24,7 +24,7 @@ jobs:
   # coverage.
   ci:
     name: Build, test, lint
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout code
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -35,11 +35,13 @@ jobs:
       - name: Set up moon and caches
         uses: ./.github/actions/setup
 
-      - name: Mount Playwright browsers
-        uses: useblacksmith/stickydisk@4c034ba57b706cf0e3b4b0ce098c2a3b1071580c # v1.4.0
+      - name: Restore Playwright browsers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: ${{ github.repository }}-playwright-browsers-${{ runner.os }}
           path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-1.51.1
+          restore-keys: |
+            ${{ runner.os }}-playwright-
 
       # Skip the expensive browser + system-deps install when moon will skip
       # the e2e target anyway. Fail-open: any query error installs.
@@ -95,7 +97,7 @@ jobs:
 
   actions-pinned:
     name: Actions pinned to SHA
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout code
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
