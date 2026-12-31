@@ -7,7 +7,6 @@
     "@pierre/vscode-icons": "catalog:"
   },
   "devDependencies": {
-    "@moonrepo/cli": "catalog:",
     "@pierre/icons": "catalog:",
     "@types/bun": "catalog:",
     "lint-staged": "catalog:",

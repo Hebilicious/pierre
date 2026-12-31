@@ -7,14 +7,6 @@ minimumReleaseAgeExclude:
   - '@types/bun'
   - '@pierre/icons'
   - '@pierre/vscode-icons'
-  - '@moonrepo/cli'
-  - '@moonrepo/core-linux-arm64-gnu'
-  - '@moonrepo/core-linux-arm64-musl'
-  - '@moonrepo/core-linux-x64-gnu'
-  - '@moonrepo/core-linux-x64-musl'
-  - '@moonrepo/core-macos-arm64'
-  - '@moonrepo/core-macos-x64'
-  - '@moonrepo/core-windows-x64-msvc'
   - '@oxc-project/types'
   - '@rolldown/binding-android-arm-eabi'
   - '@rolldown/binding-android-arm64'
@@ -47,7 +39,6 @@ minimumReleaseAgeExclude:
 
 catalog:
   '@icons-pack/react-simple-icons': '13.8.0'
-  '@moonrepo/cli': '2.6.10'
   '@octokit/app': '16.1.1'
   '@octokit/auth-app': '8.1.1'
   '@octokit/openapi-types': '26.0.0'
