@@ -23,8 +23,12 @@ jobs:
   # affected, so listing them keeps cold runs explicit rather than adding
   # coverage.
   ci:
-    name: Build, test, lint
+    name: Build, test, lint (${{ matrix.shard }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - name: Checkout code
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -34,6 +38,8 @@ jobs:
 
       - name: Set up moon and caches
         uses: ./.github/actions/setup
+        with:
+          cache-suffix: shard-${{ matrix.shard }}
 
       - name: Restore Playwright browsers
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -80,10 +86,12 @@ jobs:
       # with status, duration, and cache hash, so a failed target is readable
       # from the log tail without scrolling through interleaved task output.
       - name: Run format
+        if: matrix.shard == 0
         run: >-
           moon run root:format-check
 
       - name: Check licenses
+        if: matrix.shard == 0
         run: >-
           moon run root:check-licenses
 
@@ -91,7 +99,8 @@ jobs:
         env:
           TREES_CROSS_BROWSER: '1'
         run: >-
-          moon ci --summary detailed :build demo:build diffshub:build docs:build
+          moon ci --concurrency 1 --job ${{ matrix.shard }} --job-total 4
+          --summary detailed :build demo:build diffshub:build docs:build
           docs:build-trees-site path-store:build-demo :test :typecheck
           trees:test-e2e diffs:test-e2e root:lint root:lint-css
 
