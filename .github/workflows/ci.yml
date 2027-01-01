@@ -23,8 +23,12 @@ jobs:
   # affected, so listing them keeps cold runs explicit rather than adding
   # coverage.
   ci:
-    name: Build, test, lint
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    name: Build, test, lint (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - name: Checkout code
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -34,12 +38,16 @@ jobs:
 
       - name: Set up moon and caches
         uses: ./.github/actions/setup
-
-      - name: Mount Playwright browsers
-        uses: useblacksmith/stickydisk@4c034ba57b706cf0e3b4b0ce098c2a3b1071580c # v1.4.0
         with:
-          key: ${{ github.repository }}-playwright-browsers-${{ runner.os }}
+          cache-suffix: shard-${{ matrix.shard }}
+
+      - name: Restore Playwright browsers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
           path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-1.51.1
+          restore-keys: |
+            ${{ runner.os }}-playwright-
 
       # Skip the expensive browser + system-deps install when moon will skip
       # the e2e target anyway. Fail-open: any query error installs.
@@ -78,10 +86,12 @@ jobs:
       # with status, duration, and cache hash, so a failed target is readable
       # from the log tail without scrolling through interleaved task output.
       - name: Run format
+        if: matrix.shard == 0
         run: >-
           moon run root:format-check
 
       - name: Check licenses
+        if: matrix.shard == 0
         run: >-
           moon run root:check-licenses
 
@@ -89,13 +99,14 @@ jobs:
         env:
           TREES_CROSS_BROWSER: '1'
         run: >-
-          moon ci --summary detailed :build demo:build diffshub:build docs:build
+          moon ci --concurrency 1 --job ${{ matrix.shard }} --job-total 4
+          --summary detailed :build demo:build diffshub:build docs:build
           docs:build-trees-site path-store:build-demo :test :typecheck
           trees:test-e2e diffs:test-e2e root:lint root:lint-css
 
   actions-pinned:
     name: Actions pinned to SHA
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout code
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0

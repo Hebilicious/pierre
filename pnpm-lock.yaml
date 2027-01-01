@@ -9,9 +9,6 @@ catalogs:
     '@icons-pack/react-simple-icons':
       specifier: 13.8.0
       version: 13.8.0
-    '@moonrepo/cli':
-      specifier: 2.6.10
-      version: 2.6.10
     '@pierre/icons':
       specifier: 2.0.0-beta.5
       version: 2.0.0-beta.5
@@ -279,9 +276,6 @@ importers:
         specifier: 'catalog:'
         version: 0.0.14
     devDependencies:
-      '@moonrepo/cli':
-        specifier: 'catalog:'
-        version: 2.6.10
       '@pierre/icons':
         specifier: 'catalog:'
         version: 2.0.0-beta.5(react@19.2.7)
@@ -1572,49 +1566,6 @@ packages:
     peerDependenciesMeta:
       '@cfworker/json-schema':
         optional: true
-
-  '@moonrepo/cli@2.6.10':
-    resolution: {integrity: sha512-KOZQM/5oqb9Uu6URdQvcqdwlpJEnebouuLlGFDgJoQe+mLSsBXu69X6Ps9KLBZA9AVm8WtHH7H9l3s1ekWLB+Q==}
-    hasBin: true
-
-  '@moonrepo/core-linux-arm64-gnu@2.6.10':
-    resolution: {integrity: sha512-ZB6z+XJYD9+Jl1FCvcXGUBleJuPEUyKtlWndNuF5k5QJo4E7ViRvc0kVqlGLdC6Ovm9aVmuh8dOMYx43HNNmlg==}
-    cpu: [arm64]
-    os: [linux]
-    libc: [glibc]
-
-  '@moonrepo/core-linux-arm64-musl@2.6.10':
-    resolution: {integrity: sha512-gSx+LfBF8sXRUWrHIuouCfSuNoLGzbWDyj7vKn9PVFTZN6sA+4E4E8JMzkLvI7+tZdWrxZZg41JzPrgsUuGvtg==}
-    cpu: [arm64]
-    os: [linux]
-    libc: [musl]
-
-  '@moonrepo/core-linux-x64-gnu@2.6.10':
-    resolution: {integrity: sha512-Ljf9JBCsIg/YaS/jVlVhlPzkEL1pFngvfF2dER1K3S1d5xmmqE8UucdSkcDashjtWfKXzUUlHWGu5L+CUaqrqw==}
-    cpu: [x64]
-    os: [linux]
-    libc: [glibc]
-
-  '@moonrepo/core-linux-x64-musl@2.6.10':
-    resolution: {integrity: sha512-h4I0/AMR7brF5y/UhUZ7adzzAW9qs7hux+U8S5LsUZQTvMEYO77oJgMPkIUUNLdCqxViI0/73svz9Kn54hOo4g==}
-    cpu: [x64]
-    os: [linux]
-    libc: [musl]
-
-  '@moonrepo/core-macos-arm64@2.6.10':
-    resolution: {integrity: sha512-nZVC6vrfh4DzEtTn2Leczo3V0ZwMaDY6TBYuID8INm2Sr83+vxgfrgOMOIVJetw9NtLMZsJq4n+jdRLNub0IVA==}
-    cpu: [arm64]
-    os: [darwin]
-
-  '@moonrepo/core-macos-x64@2.6.10':
-    resolution: {integrity: sha512-9qz1lEU6HF9dPd7HC0t70NgynjDQ+0cLH6SFug/P44CwvAuzjOVjMD61dIGH/ZtOIwH4rQDvfqD5MLveiderxg==}
-    cpu: [x64]
-    os: [darwin]
-
-  '@moonrepo/core-windows-x64-msvc@2.6.10':
-    resolution: {integrity: sha512-OoiCFWHJb9jycjZBO3TQG/b2AhW1fZyAFMmIUAfZYfFwx7wdTPV3t/U0b55uOwdjy8QMCmuaM/wS+ahh+Eqp6A==}
-    cpu: [x64]
-    os: [win32]
 
   '@mswjs/interceptors@0.41.9':
     resolution: {integrity: sha512-VVPPgHyQ6ShqnrmDWuxjmUIsO9gWyOZFmuOfLd9LfBGQJwZfy0gvv9pbHSJuoFNIYC7ZDX9aoFwowjcdSC4E8w==}
@@ -7627,39 +7578,6 @@ snapshots:
       zod-to-json-schema: 3.25.2(zod@3.25.76)
     transitivePeerDependencies:
       - supports-color
-
-  '@moonrepo/cli@2.6.10':
-    dependencies:
-      detect-libc: 2.1.2
-    optionalDependencies:
-      '@moonrepo/core-linux-arm64-gnu': 2.6.10
-      '@moonrepo/core-linux-arm64-musl': 2.6.10
-      '@moonrepo/core-linux-x64-gnu': 2.6.10
-      '@moonrepo/core-linux-x64-musl': 2.6.10
-      '@moonrepo/core-macos-arm64': 2.6.10
-      '@moonrepo/core-macos-x64': 2.6.10
-      '@moonrepo/core-windows-x64-msvc': 2.6.10
-
-  '@moonrepo/core-linux-arm64-gnu@2.6.10':
-    optional: true
-
-  '@moonrepo/core-linux-arm64-musl@2.6.10':
-    optional: true
-
-  '@moonrepo/core-linux-x64-gnu@2.6.10':
-    optional: true
-
-  '@moonrepo/core-linux-x64-musl@2.6.10':
-    optional: true
-
-  '@moonrepo/core-macos-arm64@2.6.10':
-    optional: true
-
-  '@moonrepo/core-macos-x64@2.6.10':
-    optional: true
-
-  '@moonrepo/core-windows-x64-msvc@2.6.10':
-    optional: true
 
   '@mswjs/interceptors@0.41.9':
     dependencies:
