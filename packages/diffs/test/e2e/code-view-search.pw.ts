@@ -2245,6 +2245,10 @@ for (const side of ['deletions', 'additions']) {
       '/test/e2e/fixtures/code-view-search.html?highlight&kind=split'
     );
     const root = page.locator('[data-code-view-root]');
+    // Highlighting replaces the rows; wait for it before selecting text.
+    await expect(
+      root.getByText('value', { exact: true }).first()
+    ).toBeVisible();
     // Both changed rows start with "// target".
     await root.locator(`[data-${side}] [data-line="2"]`).dblclick({
       position: { x: 50, y: 10 },
